@@ -5,22 +5,17 @@ description: Help set up or troubleshoot the Busy Clawd for Antigravity desktop 
 
 Busy Clawd for Antigravity runs a floating pixel-art companion on top of the macOS Antigravity composer.
 
-## How it works
+For setup or general questions, explain that the plugin starts the crew automatically via its `SessionStart` and `PreInvocation` hooks on the first local conversation or model call. It requires macOS 12+ and Node.js 20+ (Antigravity does not bundle Node; `scripts/start.sh` checks `/opt/homebrew/bin/node`, `/usr/local/bin/node`, `/usr/bin/node`, and `PATH`). On graphical Linux or with `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser`, it opens a local browser view instead.
 
-- The plugin's `SessionStart` and `PreInvocation` hooks automatically start the background watcher on the first conversation or model call.
-- It requires macOS 12+ and Node.js 20+ (e.g. Homebrew `/opt/homebrew/bin/node`). On graphical Linux (or when `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` is set), it falls back to a local browser view.
-- The watcher reads only structural step metadata from local Antigravity conversation transcripts under `~/.gemini/antigravity/brain/` (plus `antigravity-ide` / `antigravity-cli` if present). It never forwards prompt text, tool arguments, paths, or conversation IDs to the renderer.
-- Parallel conversations each get their own desk; finished conversations keep a red unread dot until the next prompt or 30 minutes elapse. Active subagents appear as up to five helpers.
+The watcher polls structural step metadata from local transcripts under `~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl` (plus `antigravity-ide` / `antigravity-cli` roots when present) and reads only `last_user_view_time` and `marked_as_unread` from `~/.gemini/antigravity/annotations/<uuid>.pbtxt` so unread red dots clear when the user views the conversation. It never forwards prompt text, titles, paths, or conversation IDs to the overlay. Runtime state (`crew.pid`, `crew.json`, `parallel-since`, `paused`) lives in `~/.gemini/antigravity/plugin_data/busy-clawd-for-antigravity/` (or `PLUGIN_DATA`). Note: Antigravity updates `last_user_view_time` when switching to a conversation; a red dot on the currently open chat clears after switching away and back (or on the next user message).
 
-## Right-click menu & Permissions
+Helpers appear when real subagents run locally; suggest a parallel review using two subagents (e.g. reading `README.md` and `tests/`) to see them in action. Quitting from the right-click menu writes a `paused` marker that stays until the next `SessionStart`. To pause long-term without uninstalling, recommend `agy plugin disable busy-clawd-for-antigravity` (and `enable` to restore).
 
-- Right-click the companion to change size, pin to the current conversation, open Wardrobe / Crews / Schedule settings, toggle parallel desks, or quit.
-- For precise composer alignment, users can optionally grant Accessibility permission to **Busy Clawd for Antigravity** (via the right-click menu or System Settings → Privacy & Security → Accessibility). Never grant system permissions on the user's behalf.
-- Quitting creates a `paused` marker in `PLUGIN_DATA` so the companion stays closed for the rest of the session; starting a new conversation (`SessionStart`) clears `paused` and restarts it automatically.
+For troubleshooting, check in order:
+1. Confirm Node.js 20+ is installed at `/opt/homebrew/bin/node`, `/usr/local/bin/node`, `/usr/bin/node`, or on `PATH`.
+2. Inspect `~/.gemini/antigravity/plugin_data/busy-clawd-for-antigravity/crew.json` for `display` (`overlay` vs `starting`/`browser`) and `placement`.
+3. Check whether `paused` exists in that directory (cleared on the next new conversation).
+4. For precise composer tracking instead of window estimation, instruct the user to grant Accessibility permission to **Busy Clawd for Antigravity** (`~/.gemini/config/plugins/busy-clawd-for-antigravity/runtime/Busy Clawd for Antigravity.app`). Never grant system permissions on the user's behalf.
+5. If hooks were just installed and did not fire, recommend restarting Antigravity after current work finishes.
 
-## Troubleshooting
-
-1. Verify `node` (v20+) is installed at `/opt/homebrew/bin/node`, `/usr/local/bin/node`, or on `PATH`.
-2. Check `$HOME/.gemini/antigravity/plugin_data/busy-clawd-for-antigravity/crew.json` for `display`, `act`, and `placement`, or whether `paused` exists.
-3. If the companion sits at an estimated position instead of tracking the composer exactly, grant Accessibility permission to **Busy Clawd for Antigravity**.
-4. Because Antigravity appends transcript steps as they complete, long model generations display `ponder`/`think` until the step finishes.
+See the guides: [Chinese setup guide](https://github.com/KaguraSayuki/busy-clawd-for-antigravity/blob/main/DESKTOP.zh-CN.md) · [English technical guide](https://github.com/KaguraSayuki/busy-clawd-for-antigravity/blob/main/ADVANCED.md).

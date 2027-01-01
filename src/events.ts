@@ -1,11 +1,13 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { receiptReader, sinceMarker } from './receipts.ts'
 import type { Act, Cut, Desk, Doing, Mail, OwnWork, Shell, Spent } from './types'
 
 export type WatchOptions = {
   home?: string
   brains?: readonly string[]
+  data?: string
   session?: string
   // Desktop controls stay in memory. Conversation IDs never cross the WebKit bridge.
   pinCurrent?: () => boolean
@@ -16,7 +18,7 @@ export type WatchOptions = {
 const POLL = 350
 const STALE = 10 * 60_000
 const MAX_SLEEP = 12 * 60 * 60_000
-const UNREAD_MS = 30 * 60_000
+const FINISH_SCAN_MS = 10_000
 const MAX_UNREAD = 6
 const SLEEP_TAIL = 64 * 1024
 const TAIL = 512 * 1024
@@ -110,9 +112,9 @@ const WORK_RANK: Record<OwnWork | 'team', number> = {
 type OpenCall = { kind: CallKind; isCommand: boolean }
 type Agent = { active: boolean; at: number; cut?: Cut }
 type Track = {
-  id: string; parent: string; offset: number; size: number; inode: number; mtime: number; latest: number
+  id: string; parent: string; root: string; offset: number; size: number; inode: number; mtime: number; latest: number
   lastStep: number
-  activity: number; turn: number; prompted?: number
+  activity: number; turn: number; prompted?: number; doneAt?: number
   active: boolean; act: Act; task: OwnWork | null; computer: number; until: number
   foreground?: boolean; spent?: Spent; cut?: Cut; compacted?: boolean
   openCalls: OpenCall[]
@@ -182,6 +184,7 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
     t.active = !['idle', 'pause', 'done', 'lost', 'spent'].includes(act)
     if (!t.active) clearCalls()
     if (t.active) {
+      delete t.doneAt
       delete t.cut
       delete t.spent
     }
@@ -209,6 +212,7 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
     case 'USER_INPUT': {
       t.turn = time
       t.prompted = time
+      delete t.doneAt
       t.task = null
       t.computer = (t.computer + 1) % 5
       t.mail = []
@@ -266,7 +270,6 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
         } else if (strongest) {
           work(strongest, false, !hasNonSleepWork)
         } else {
-          // Only ignore/question tools: keep thinking (or ponder if no task yet)
           if (!(t.until > time && (t.act === 'compact' || t.act === t.task))) {
             show(t.task ? 'think' : 'ponder', 0, !!t.sleep)
           }
@@ -277,6 +280,7 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
           const activeSleep = t.sleep && now < t.sleep.until ? t.sleep : undefined
           show('done', FINISH_MS, !!activeSleep)
           if (activeSleep) t.sleep = activeSleep
+          else t.doneAt = time
         }
       }
       break
@@ -327,7 +331,6 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
           show('ponder')
         }
       } else if (!t.active && t.turn > 0) {
-        // Non-UUID system wakeup (e.g. scheduled timer firing) wakes an idle/sleeping chat.
         t.activity = time
       }
       break
@@ -355,7 +358,7 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
   }
 }
 
-type Discovered = { path: string; id: string; mtime: number }
+type Discovered = { path: string; id: string; root: string; mtime: number; size: number }
 
 // Scan Antigravity brain directories. No symlink following, no writes, no persistent FDs.
 function discover(roots: readonly string[], since: number): Discovered[] {
@@ -367,12 +370,71 @@ function discover(roots: readonly string[], since: number): Discovered[] {
         const path = join(root, entry.name, '.system_generated', 'logs', 'transcript.jsonl')
         const stat = lstatSync(path, { throwIfNoEntry: false })
         if (stat?.isFile() && stat.mtimeMs >= since) {
-          out.push({ path, id: entry.name, mtime: stat.mtimeMs })
+          out.push({ path, id: entry.name, root, mtime: stat.mtimeMs, size: stat.size })
         }
       }
     } catch { /* Missing, private or concurrently cleaned up. Try again next scan. */ }
   }
   return out
+}
+
+// Inspect a transcript's first line (to skip subagents) and last 64 KiB line to
+// determine if the conversation ended cleanly with a final PLANNER_RESPONSE.
+type FinishCache = Map<string, { mtime: number; size: number; doneAt: number | undefined }>
+function lastFinish(path: string, mtime: number, size: number, cache: FinishCache): number | undefined {
+  const cached = cache.get(path)
+  if (cached && cached.mtime === mtime && cached.size === size) return cached.doneAt
+
+  let doneAt: number | undefined
+  let fd: number | undefined
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    const readChunk = (offset: number, max: number) => {
+      const len = Math.max(0, Math.min(max, stat.size - offset))
+      if (!len) return Buffer.alloc(0)
+      const buf = Buffer.allocUnsafe(len)
+      return buf.subarray(0, readSync(fd!, buf, 0, len, offset))
+    }
+    const first = readChunk(0, 32 * 1024)
+    const nl = first.indexOf(10)
+    const firstLine = (nl >= 0 ? first.subarray(0, nl) : first).toString('utf8')
+    const meta = parse(firstLine)
+    const isSubagent = str(meta.type) === 'SYSTEM_MESSAGE' && SENDER_UUID_RE.test(str(meta.content))
+    if (!isSubagent && stat.size > 0) {
+      const tailOffset = Math.max(0, stat.size - SLEEP_TAIL)
+      const tail = readChunk(tailOffset, SLEEP_TAIL)
+      // Find the last complete newline-terminated line.
+      let end = tail.lastIndexOf(10)
+      while (end > 0) {
+        const prev = tail.lastIndexOf(10, end - 1)
+        const start = prev === -1 ? (tailOffset > 0 ? -1 : 0) : prev + 1
+        if (start < 0) break
+        const line = tail.toString('utf8', start, end).trim()
+        if (line) {
+          const rec = parse(line)
+          const status = str(rec.status)
+          const calls = Array.isArray(rec.tool_calls) ? rec.tool_calls : []
+          if (str(rec.type) === 'PLANNER_RESPONSE' && (status === 'DONE' || status === '') && calls.length === 0) {
+            const stamp = Date.parse(str(rec.created_at))
+            if (Number.isFinite(stamp)) doneAt = stamp
+          }
+          break
+        }
+        end = prev
+      }
+    }
+  } catch {
+    doneAt = undefined
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd) } catch { /* ignore */ }
+    }
+  }
+
+  if (cache.size >= 256 && !cached) cache.delete(cache.keys().next().value!)
+  cache.set(path, { mtime, size, doneAt })
+  return doneAt
 }
 
 function sleeping(t: Track, now: number) {
@@ -388,7 +450,7 @@ function fresh(t: Track, now: number, limit: number) {
   return t.active && now - t.activity <= (pending(t, now) ? limit : HELPER_FRESH)
 }
 
-function update(path: string, id: string, previous: Track | undefined, now: number, nextMail: () => number, limit: number) {
+function update(path: string, id: string, root: string, previous: Track | undefined, now: number, nextMail: () => number, limit: number) {
   const info = lstatSync(path, { throwIfNoEntry: false })
   if (!info?.isFile()) return
   const old = now - info.mtimeMs > STALE
@@ -423,7 +485,7 @@ function update(path: string, id: string, previous: Track | undefined, now: numb
         if (match) parent = match[1]
       }
       t = {
-        id, parent, offset: 0, size, inode, mtime, latest: 0, lastStep: -1,
+        id, parent, root, offset: 0, size, inode, mtime, latest: 0, lastStep: -1,
         turn: 0, activity: 0, active: false, act: 'idle', task: null, computer: 0, until: 0,
         openCalls: [], agents: new Map(), mail: [],
       }
@@ -457,7 +519,7 @@ function update(path: string, id: string, previous: Track | undefined, now: numb
   } finally { closeSync(fd) }
 }
 
-type Root = Pick<Track, 'id' | 'latest' | 'mtime' | 'turn' | 'prompted' | 'activity' | 'agents' | 'mail' | 'active' | 'act' |
+type Root = Pick<Track, 'id' | 'root' | 'latest' | 'mtime' | 'turn' | 'prompted' | 'doneAt' | 'activity' | 'agents' | 'mail' | 'active' | 'act' |
   'until' | 'task' | 'question' | 'computer' | 'compacted' | 'jobs' | 'shell' | 'spent' | 'sleep'>
 
 function crew(root: Root, children: Track[], now: number, limit: number) {
@@ -502,7 +564,7 @@ function select(all: Track[], options: WatchOptions, now: number, current: strin
     })
     if (!child) continue
     roots.push({
-      id, latest: 0, mtime: 0, turn: 0, activity: 0, agents: new Map(), mail: [],
+      id, root: child.root, latest: 0, mtime: 0, turn: 0, activity: 0, agents: new Map(), mail: [],
       active: true, act: 'team', until: 0, task: null, computer: 0,
     })
   }
@@ -522,15 +584,18 @@ const idle = (): Doing => ({ act: 'idle', task: null, computer: 0, helpers: [], 
 export function watch(options: WatchOptions, emit: (doing: Doing) => void): () => void {
   const roots = options.brains ? [...options.brains] : brainRoots(options.home)
   const limit = Math.max(HELPER_FRESH, Math.min(60 * 60_000, options.pendingMs ?? HELPER_FRESH))
+  const since = sinceMarker(options.data)
+  const readReceipt = receiptReader()
+  const finishCache: FinishCache = new Map()
   let pinned = ''
   const tracks = new Map<string, Track>()
-  const idByPath = new Map<string, string>()
+  const metaByPath = new Map<string, { id: string; root: string }>()
   const ids = new Map<string, number>()
   const seats = new Map<string, { seat: number; fromWork: boolean }>()
   const seenWorking = new Set<string>()
-  const unread = new Map<string, number>()
+  const recentFinishes = new Map<string, { root: string; doneAt: number }>()
   let nextSeat = 0
-  let born = 0, mail = 0, lastScan = 0, previous = '', current = ''
+  let born = 0, mail = 0, lastScan = 0, lastFinishScan = 0, previous = '', current = ''
   const nextMail = () => ++mail
   const number = (key: string) => {
     if (!ids.has(key)) {
@@ -551,23 +616,39 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
         return sleeping(t, now) && fresh(t, now, limit)
       })
       const recent = discover(roots, now - lookback).sort((a, b) => b.mtime - a.mtime).slice(0, MAX_ACTIVE)
-      for (const item of recent) idByPath.set(item.path, item.id)
+      for (const item of recent) metaByPath.set(item.path, { id: item.id, root: item.root })
       paths = [...new Set([...asleep, ...recent.map(item => item.path)])].slice(0, MAX_ACTIVE)
       for (const [path, track] of tracks) {
         if (paths.includes(path)) continue
         if (paths.length < MAX_ACTIVE && pending(track, now) && fresh(track, now, limit)) paths.push(path)
-        else { tracks.delete(path); idByPath.delete(path) }
+        else { tracks.delete(path); metaByPath.delete(path) }
+      }
+    }
+    // Periodically discover finished conversations (up to 12 h) so unread dots
+    // survive worker restarts and older completions within the parallel-since window.
+    if (options.parallel?.() && now - lastFinishScan >= FINISH_SCAN_MS) {
+      lastFinishScan = now
+      const finished = discover(roots, now - MAX_SLEEP).sort((a, b) => b.mtime - a.mtime).slice(0, MAX_ACTIVE)
+      const seenIds = new Set<string>()
+      for (const item of finished) {
+        seenIds.add(item.id)
+        const doneAt = lastFinish(item.path, item.mtime, item.size, finishCache)
+        if (doneAt !== undefined) recentFinishes.set(item.id, { root: item.root, doneAt })
+        else recentFinishes.delete(item.id)
+      }
+      for (const id of recentFinishes.keys()) {
+        if (!seenIds.has(id)) recentFinishes.delete(id)
       }
     }
     for (const path of paths) {
-      const id = idByPath.get(path)
-      if (!id) { tracks.delete(path); continue }
+      const meta = metaByPath.get(path)
+      if (!meta) { tracks.delete(path); continue }
       try {
-        const t = update(path, id, tracks.get(path), now, nextMail, limit)
+        const t = update(path, meta.id, meta.root, tracks.get(path), now, nextMail, limit)
         if (!t) { tracks.delete(path); continue }
         if (t.jobs) {
-          for (const [jobId, since] of t.jobs) {
-            if (now - since > limit) {
+          for (const [jobId, sinceJob] of t.jobs) {
+            if (now - sinceJob > limit) {
               t.jobs.delete(jobId)
               if (t.shell !== 'failed') t.shell = 'stopped'
             }
@@ -620,34 +701,34 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
     }
     const doing = selected ? activity(selected) : idle()
 
-    // Track finished-while-observed conversations as unread desks (capped at 6, 30 min TTL).
-    for (const { root, rank } of ranked) {
-      if (rank > 0) {
-        seenWorking.add(root.id)
-        unread.delete(root.id)
-      } else {
-        const doneAt = unread.get(root.id)
-        if (doneAt !== undefined && root.prompted && root.prompted > doneAt) {
-          unread.delete(root.id)
-        } else if (doneAt === undefined && root.act === 'done' && seenWorking.has(root.id) && root.activity > 0) {
-          unread.set(root.id, root.activity)
+    if (options.parallel?.()) {
+      const rankedIds = new Set<string>()
+      const candidates = new Map<string, { root: string; doneAt: number }>()
+      for (const { root, rank } of ranked) {
+        rankedIds.add(root.id)
+        if (rank > 0) {
+          seenWorking.add(root.id)
+        } else if (root.doneAt !== undefined) {
+          candidates.set(root.id, { root: root.root, doneAt: root.doneAt })
         }
       }
-    }
-    for (const [id, doneAt] of unread) {
-      if (now - doneAt > UNREAD_MS) unread.delete(id)
-    }
-    while (unread.size > MAX_UNREAD) {
-      let oldestId = ''
-      let oldestAt = Infinity
-      for (const [id, at] of unread) {
-        if (at < oldestAt) { oldestAt = at; oldestId = id }
+      for (const [id, info] of recentFinishes) {
+        if (rankedIds.has(id) || candidates.has(id)) continue
+        if (options.session && id !== options.session) continue
+        candidates.set(id, info)
       }
-      if (oldestId) unread.delete(oldestId)
-      else break
-    }
+      const unreadList: { id: string; doneAt: number }[] = []
+      for (const [id, { root: brainRoot, doneAt }] of candidates) {
+        if (doneAt < since) continue
+        const receipt = readReceipt(brainRoot, id, now)
+        const isUnread = receipt
+          ? (receipt.markedUnread || receipt.viewMs < doneAt)
+          : seenWorking.has(id)
+        if (isUnread) unreadList.push({ id, doneAt })
+      }
+      unreadList.sort((a, b) => b.doneAt - a.doneAt)
+      const unreadIds = new Set(unreadList.slice(0, MAX_UNREAD).map(u => u.id))
 
-    if (options.parallel?.()) {
       const desks = new Map<string, Desk>()
       const add = (id: string, state: Doing, isUnread: boolean, fromWork: boolean) => {
         const seat = seats.get(id)?.seat ?? ++nextSeat
@@ -659,10 +740,10 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
         const ending = !root.active && seats.get(root.id)?.fromWork && root.until > now &&
           now - root.activity < (root.act === 'spent' ? 12_000 : FINISH_MS)
         if (rank || ending) {
-          add(root.id, group === selected ? doing : activity(group), !rank && unread.has(root.id), true)
+          add(root.id, group === selected ? doing : activity(group), !rank && unreadIds.has(root.id), true)
         }
       }
-      for (const id of unread.keys()) {
+      for (const id of unreadIds) {
         if (desks.has(id) || (options.session && id !== options.session)) continue
         add(id, idle(), true, false)
       }

@@ -1,20 +1,100 @@
 // src/plugin.ts
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync as readFileSync2, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync as mkdirSync2, mkdtempSync, readFileSync as readFileSync2, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync as writeFileSync2 } from "node:fs";
 import { createServer as createServer2 } from "node:net";
 import { homedir as homedir2 } from "node:os";
-import { dirname, join as join3, resolve as resolve2 } from "node:path";
+import { dirname as dirname2, join as join4, resolve as resolve2 } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
 // src/events.ts
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync } from "node:fs";
+import { closeSync as closeSync2, constants as constants2, fstatSync as fstatSync2, lstatSync as lstatSync2, openSync as openSync2, readSync as readSync2, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join as join2, resolve } from "node:path";
+
+// src/receipts.ts
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+var MAX_BYTES = 64 * 1024;
+var CACHE_TTL = 700;
+var MAX_CACHE = 256;
+var VIEW_TIME_RE = /last_user_view_time:\s*\{\s*seconds:\s*(\d+)(?:\s+nanos:\s*(\d+))?\s*\}/;
+var MARKED_UNREAD_RE = /marked_as_unread:\s*(true|false)/;
+function receiptReader() {
+  const cache = /* @__PURE__ */ new Map();
+  return (brainRoot, id, now) => {
+    const path = join(dirname(brainRoot), "annotations", id + ".pbtxt");
+    const cached = cache.get(path);
+    if (cached && now < cached.next) return cached.receipt;
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info?.isFile() || info.size > MAX_BYTES) {
+      if (cache.size >= MAX_CACHE && !cached) cache.delete(cache.keys().next().value);
+      cache.set(path, { next: now + CACHE_TTL, mtimeMs: 0, size: -1, receipt: void 0 });
+      return void 0;
+    }
+    if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+      cached.next = now + CACHE_TTL;
+      return cached.receipt;
+    }
+    let receipt;
+    let fd;
+    try {
+      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK);
+      const stat = fstatSync(fd);
+      if (stat.isFile() && stat.size <= MAX_BYTES) {
+        const buf = Buffer.allocUnsafe(stat.size);
+        const n = readSync(fd, buf, 0, stat.size, 0);
+        const text = buf.toString("utf8", 0, n);
+        const viewMatch = VIEW_TIME_RE.exec(text);
+        const unreadMatch = MARKED_UNREAD_RE.exec(text);
+        if (viewMatch || unreadMatch) {
+          const seconds = viewMatch ? Number(viewMatch[1]) : 0;
+          const nanos = viewMatch?.[2] ? Number(viewMatch[2]) : 0;
+          const viewMs = Number.isFinite(seconds) && Number.isFinite(nanos) ? seconds * 1e3 + Math.floor(nanos / 1e6) : 0;
+          receipt = {
+            viewMs,
+            markedUnread: unreadMatch?.[1] === "true"
+          };
+        }
+      }
+    } catch {
+      receipt = cached?.receipt;
+    } finally {
+      if (fd !== void 0) {
+        try {
+          closeSync(fd);
+        } catch {
+        }
+      }
+    }
+    if (cache.size >= MAX_CACHE && !cached) cache.delete(cache.keys().next().value);
+    cache.set(path, { next: now + CACHE_TTL, mtimeMs: info.mtimeMs, size: info.size, receipt });
+    return receipt;
+  };
+}
+function sinceMarker(dataDir) {
+  if (!dataDir) return Date.now();
+  try {
+    mkdirSync(dataDir, { recursive: true, mode: 448 });
+    const marker = join(dataDir, "parallel-since");
+    if (!lstatSync(marker, { throwIfNoEntry: false })) {
+      try {
+        writeFileSync(marker, "", { flag: "wx", mode: 384 });
+      } catch {
+      }
+    }
+    const stat = lstatSync(marker, { throwIfNoEntry: false });
+    return stat ? Math.floor(stat.mtimeMs) : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
+
+// src/events.ts
 var POLL = 350;
 var STALE = 10 * 6e4;
 var MAX_SLEEP = 12 * 60 * 6e4;
-var UNREAD_MS = 30 * 6e4;
+var FINISH_SCAN_MS = 1e4;
 var MAX_UNREAD = 6;
 var SLEEP_TAIL = 64 * 1024;
 var TAIL = 512 * 1024;
@@ -28,12 +108,12 @@ var SENDER_UUID_RE = /\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-
 var SUBAGENT_ID_RE = /"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i;
 function brainRoots(home2) {
   const custom = home2 || process.env.ANTIGRAVITY_HOME;
-  if (custom) return [join(resolve(custom), "brain")];
-  const base = join(homedir(), ".gemini");
+  if (custom) return [join2(resolve(custom), "brain")];
+  const base = join2(homedir(), ".gemini");
   return [
-    join(base, "antigravity", "brain"),
-    join(base, "antigravity-ide", "brain"),
-    join(base, "antigravity-cli", "brain")
+    join2(base, "antigravity", "brain"),
+    join2(base, "antigravity-ide", "brain"),
+    join2(base, "antigravity-cli", "brain")
   ];
 }
 var fields = (value) => value && typeof value === "object" ? value : {};
@@ -154,6 +234,7 @@ function consume(t, record, now, nextMail) {
     t.active = !["idle", "pause", "done", "lost", "spent"].includes(act);
     if (!t.active) clearCalls();
     if (t.active) {
+      delete t.doneAt;
       delete t.cut;
       delete t.spent;
     }
@@ -180,6 +261,7 @@ function consume(t, record, now, nextMail) {
     case "USER_INPUT": {
       t.turn = time;
       t.prompted = time;
+      delete t.doneAt;
       t.task = null;
       t.computer = (t.computer + 1) % 5;
       t.mail = [];
@@ -245,6 +327,7 @@ function consume(t, record, now, nextMail) {
           const activeSleep = t.sleep && now < t.sleep.until ? t.sleep : void 0;
           show("done", FINISH_MS, !!activeSleep);
           if (activeSleep) t.sleep = activeSleep;
+          else t.doneAt = time;
         }
       }
       break;
@@ -322,16 +405,71 @@ function discover(roots, since) {
     try {
       for (const entry of readdirSync(root, { withFileTypes: true })) {
         if (!entry.isDirectory() || !UUID_RE.test(entry.name)) continue;
-        const path = join(root, entry.name, ".system_generated", "logs", "transcript.jsonl");
-        const stat = lstatSync(path, { throwIfNoEntry: false });
+        const path = join2(root, entry.name, ".system_generated", "logs", "transcript.jsonl");
+        const stat = lstatSync2(path, { throwIfNoEntry: false });
         if (stat?.isFile() && stat.mtimeMs >= since) {
-          out.push({ path, id: entry.name, mtime: stat.mtimeMs });
+          out.push({ path, id: entry.name, root, mtime: stat.mtimeMs, size: stat.size });
         }
       }
     } catch {
     }
   }
   return out;
+}
+function lastFinish(path, mtime, size, cache) {
+  const cached = cache.get(path);
+  if (cached && cached.mtime === mtime && cached.size === size) return cached.doneAt;
+  let doneAt;
+  let fd;
+  try {
+    fd = openSync2(path, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0) | constants2.O_NONBLOCK);
+    const stat = fstatSync2(fd);
+    const readChunk = (offset, max) => {
+      const len = Math.max(0, Math.min(max, stat.size - offset));
+      if (!len) return Buffer.alloc(0);
+      const buf = Buffer.allocUnsafe(len);
+      return buf.subarray(0, readSync2(fd, buf, 0, len, offset));
+    };
+    const first = readChunk(0, 32 * 1024);
+    const nl = first.indexOf(10);
+    const firstLine = (nl >= 0 ? first.subarray(0, nl) : first).toString("utf8");
+    const meta = parse(firstLine);
+    const isSubagent = str(meta.type) === "SYSTEM_MESSAGE" && SENDER_UUID_RE.test(str(meta.content));
+    if (!isSubagent && stat.size > 0) {
+      const tailOffset = Math.max(0, stat.size - SLEEP_TAIL);
+      const tail = readChunk(tailOffset, SLEEP_TAIL);
+      let end = tail.lastIndexOf(10);
+      while (end > 0) {
+        const prev = tail.lastIndexOf(10, end - 1);
+        const start = prev === -1 ? tailOffset > 0 ? -1 : 0 : prev + 1;
+        if (start < 0) break;
+        const line = tail.toString("utf8", start, end).trim();
+        if (line) {
+          const rec = parse(line);
+          const status2 = str(rec.status);
+          const calls = Array.isArray(rec.tool_calls) ? rec.tool_calls : [];
+          if (str(rec.type) === "PLANNER_RESPONSE" && (status2 === "DONE" || status2 === "") && calls.length === 0) {
+            const stamp = Date.parse(str(rec.created_at));
+            if (Number.isFinite(stamp)) doneAt = stamp;
+          }
+          break;
+        }
+        end = prev;
+      }
+    }
+  } catch {
+    doneAt = void 0;
+  } finally {
+    if (fd !== void 0) {
+      try {
+        closeSync2(fd);
+      } catch {
+      }
+    }
+  }
+  if (cache.size >= 256 && !cached) cache.delete(cache.keys().next().value);
+  cache.set(path, { mtime, size, doneAt });
+  return doneAt;
 }
 function sleeping(t, now) {
   return !!t.sleep && now < t.sleep.until;
@@ -343,21 +481,21 @@ function fresh(t, now, limit) {
   if (t.sleep) return now < t.sleep.until;
   return t.active && now - t.activity <= (pending(t, now) ? limit : HELPER_FRESH);
 }
-function update(path, id, previous, now, nextMail, limit) {
-  const info = lstatSync(path, { throwIfNoEntry: false });
+function update(path, id, root, previous, now, nextMail, limit) {
+  const info = lstatSync2(path, { throwIfNoEntry: false });
   if (!info?.isFile()) return;
   const old = now - info.mtimeMs > STALE;
   const recover = !previous && old;
   if (old && previous && !(previous.inode === info.ino && pending(previous, now) && fresh(previous, now, limit))) return;
   if (previous && previous.size === info.size && previous.inode === info.ino && previous.mtime === info.mtimeMs) return previous;
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK);
+  const fd = openSync2(path, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0) | constants2.O_NONBLOCK);
   try {
-    const { size, mtimeMs: mtime, ino: inode } = fstatSync(fd);
+    const { size, mtimeMs: mtime, ino: inode } = fstatSync2(fd);
     const chunk = (offset2, max = TAIL) => {
       const len = Math.max(0, Math.min(max, size - offset2));
       if (!len) return Buffer.alloc(0);
       const buf2 = Buffer.allocUnsafe(len);
-      return buf2.subarray(0, readSync(fd, buf2, 0, len, offset2));
+      return buf2.subarray(0, readSync2(fd, buf2, 0, len, offset2));
     };
     const tail = recover ? chunk(Math.max(0, size - SLEEP_TAIL), SLEEP_TAIL) : void 0;
     if (tail && !tail.includes('"schedule"')) return;
@@ -377,6 +515,7 @@ function update(path, id, previous, now, nextMail, limit) {
       t = {
         id,
         parent,
+        root,
         offset: 0,
         size,
         inode,
@@ -421,7 +560,7 @@ function update(path, id, previous, now, nextMail, limit) {
     if (recover && !sleeping(t, now)) return;
     return t;
   } finally {
-    closeSync(fd);
+    closeSync2(fd);
   }
 }
 function crew(root, children, now, limit) {
@@ -464,6 +603,7 @@ function select(all, options, now, current, limit) {
     if (!child) continue;
     roots.push({
       id,
+      root: child.root,
       latest: 0,
       mtime: 0,
       turn: 0,
@@ -484,15 +624,18 @@ var idle = () => ({ act: "idle", task: null, computer: 0, helpers: [], born: 0 }
 function watch(options, emit) {
   const roots = options.brains ? [...options.brains] : brainRoots(options.home);
   const limit = Math.max(HELPER_FRESH, Math.min(60 * 6e4, options.pendingMs ?? HELPER_FRESH));
+  const since = sinceMarker(options.data);
+  const readReceipt = receiptReader();
+  const finishCache = /* @__PURE__ */ new Map();
   let pinned = "";
   const tracks = /* @__PURE__ */ new Map();
-  const idByPath = /* @__PURE__ */ new Map();
+  const metaByPath = /* @__PURE__ */ new Map();
   const ids = /* @__PURE__ */ new Map();
   const seats = /* @__PURE__ */ new Map();
   const seenWorking = /* @__PURE__ */ new Set();
-  const unread = /* @__PURE__ */ new Map();
+  const recentFinishes = /* @__PURE__ */ new Map();
   let nextSeat = 0;
-  let born = 0, mail = 0, lastScan = 0, previous = "", current = "";
+  let born = 0, mail = 0, lastScan = 0, lastFinishScan = 0, previous = "", current = "";
   const nextMail = () => ++mail;
   const number = (key) => {
     if (!ids.has(key)) {
@@ -513,32 +656,46 @@ function watch(options, emit) {
         return sleeping(t, now) && fresh(t, now, limit);
       });
       const recent = discover(roots, now - lookback).sort((a, b) => b.mtime - a.mtime).slice(0, MAX_ACTIVE);
-      for (const item of recent) idByPath.set(item.path, item.id);
+      for (const item of recent) metaByPath.set(item.path, { id: item.id, root: item.root });
       paths = [.../* @__PURE__ */ new Set([...asleep, ...recent.map((item) => item.path)])].slice(0, MAX_ACTIVE);
       for (const [path, track] of tracks) {
         if (paths.includes(path)) continue;
         if (paths.length < MAX_ACTIVE && pending(track, now) && fresh(track, now, limit)) paths.push(path);
         else {
           tracks.delete(path);
-          idByPath.delete(path);
+          metaByPath.delete(path);
         }
       }
     }
+    if (options.parallel?.() && now - lastFinishScan >= FINISH_SCAN_MS) {
+      lastFinishScan = now;
+      const finished = discover(roots, now - MAX_SLEEP).sort((a, b) => b.mtime - a.mtime).slice(0, MAX_ACTIVE);
+      const seenIds = /* @__PURE__ */ new Set();
+      for (const item of finished) {
+        seenIds.add(item.id);
+        const doneAt = lastFinish(item.path, item.mtime, item.size, finishCache);
+        if (doneAt !== void 0) recentFinishes.set(item.id, { root: item.root, doneAt });
+        else recentFinishes.delete(item.id);
+      }
+      for (const id of recentFinishes.keys()) {
+        if (!seenIds.has(id)) recentFinishes.delete(id);
+      }
+    }
     for (const path of paths) {
-      const id = idByPath.get(path);
-      if (!id) {
+      const meta = metaByPath.get(path);
+      if (!meta) {
         tracks.delete(path);
         continue;
       }
       try {
-        const t = update(path, id, tracks.get(path), now, nextMail, limit);
+        const t = update(path, meta.id, meta.root, tracks.get(path), now, nextMail, limit);
         if (!t) {
           tracks.delete(path);
           continue;
         }
         if (t.jobs) {
-          for (const [jobId, since] of t.jobs) {
-            if (now - since > limit) {
+          for (const [jobId, sinceJob] of t.jobs) {
+            if (now - sinceJob > limit) {
               t.jobs.delete(jobId);
               if (t.shell !== "failed") t.shell = "stopped";
             }
@@ -605,35 +762,31 @@ function watch(options, emit) {
       };
     };
     const doing = selected ? activity(selected) : idle();
-    for (const { root, rank } of ranked) {
-      if (rank > 0) {
-        seenWorking.add(root.id);
-        unread.delete(root.id);
-      } else {
-        const doneAt = unread.get(root.id);
-        if (doneAt !== void 0 && root.prompted && root.prompted > doneAt) {
-          unread.delete(root.id);
-        } else if (doneAt === void 0 && root.act === "done" && seenWorking.has(root.id) && root.activity > 0) {
-          unread.set(root.id, root.activity);
-        }
-      }
-    }
-    for (const [id, doneAt] of unread) {
-      if (now - doneAt > UNREAD_MS) unread.delete(id);
-    }
-    while (unread.size > MAX_UNREAD) {
-      let oldestId = "";
-      let oldestAt = Infinity;
-      for (const [id, at] of unread) {
-        if (at < oldestAt) {
-          oldestAt = at;
-          oldestId = id;
-        }
-      }
-      if (oldestId) unread.delete(oldestId);
-      else break;
-    }
     if (options.parallel?.()) {
+      const rankedIds = /* @__PURE__ */ new Set();
+      const candidates = /* @__PURE__ */ new Map();
+      for (const { root, rank } of ranked) {
+        rankedIds.add(root.id);
+        if (rank > 0) {
+          seenWorking.add(root.id);
+        } else if (root.doneAt !== void 0) {
+          candidates.set(root.id, { root: root.root, doneAt: root.doneAt });
+        }
+      }
+      for (const [id, info] of recentFinishes) {
+        if (rankedIds.has(id) || candidates.has(id)) continue;
+        if (options.session && id !== options.session) continue;
+        candidates.set(id, info);
+      }
+      const unreadList = [];
+      for (const [id, { root: brainRoot, doneAt }] of candidates) {
+        if (doneAt < since) continue;
+        const receipt = readReceipt(brainRoot, id, now);
+        const isUnread = receipt ? receipt.markedUnread || receipt.viewMs < doneAt : seenWorking.has(id);
+        if (isUnread) unreadList.push({ id, doneAt });
+      }
+      unreadList.sort((a, b) => b.doneAt - a.doneAt);
+      const unreadIds = new Set(unreadList.slice(0, MAX_UNREAD).map((u) => u.id));
       const desks = /* @__PURE__ */ new Map();
       const add = (id, state, isUnread, fromWork) => {
         const seat = seats.get(id)?.seat ?? ++nextSeat;
@@ -644,10 +797,10 @@ function watch(options, emit) {
         const { root, rank } = group;
         const ending = !root.active && seats.get(root.id)?.fromWork && root.until > now && now - root.activity < (root.act === "spent" ? 12e3 : FINISH_MS);
         if (rank || ending) {
-          add(root.id, group === selected ? doing : activity(group), !rank && unread.has(root.id), true);
+          add(root.id, group === selected ? doing : activity(group), !rank && unreadIds.has(root.id), true);
         }
       }
-      for (const id of unread.keys()) {
+      for (const id of unreadIds) {
         if (desks.has(id) || options.session && id !== options.session) continue;
         add(id, idle(), true, false);
       }
@@ -670,7 +823,7 @@ function watch(options, emit) {
 // src/live-view.ts
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 import { randomUUID } from "node:crypto";
 function serveCrew(runtime2, frame, onOpen, onClose) {
   const prefix = "/" + randomUUID() + "/";
@@ -698,7 +851,7 @@ function serveCrew(runtime2, frame, onOpen, onClose) {
       return;
     }
     try {
-      const file2 = readFileSync(join2(runtime2, name), "utf8");
+      const file2 = readFileSync(join3(runtime2, name), "utf8");
       res.writeHead(200, { "Content-Type": files.get(name) + "; charset=utf-8" });
       res.end(name === "index.html" ? file2.replace("connect-src 'none'", "connect-src 'self'").replace("<body>", "<body data-live>") : file2);
     } catch {
@@ -721,12 +874,12 @@ function serveCrew(runtime2, frame, onOpen, onClose) {
 
 // src/plugin.ts
 var file = fileURLToPath(import.meta.url);
-var runtime = dirname(file);
-var home = resolve2(process.env.ANTIGRAVITY_HOME || join3(homedir2(), ".gemini", "antigravity"));
-var data = resolve2(process.env.PLUGIN_DATA || join3(home, "plugin_data", "busy-clawd-for-antigravity"));
-var lock = join3(data, "crew.pid");
-var status = join3(data, "crew.json");
-var paused = join3(data, "paused");
+var runtime = dirname2(file);
+var home = resolve2(process.env.ANTIGRAVITY_HOME || join4(homedir2(), ".gemini", "antigravity"));
+var data = resolve2(process.env.PLUGIN_DATA || join4(home, "plugin_data", "busy-clawd-for-antigravity"));
+var lock = join4(data, "crew.pid");
+var status = join4(data, "crew.json");
+var paused = join4(data, "paused");
 var mode = process.argv.at(-1);
 var os = process.platform;
 function remove(path) {
@@ -770,12 +923,12 @@ function launch() {
   process.exit(0);
 }
 function worker() {
-  mkdirSync(data, { recursive: true, mode: 448 });
+  mkdirSync2(data, { recursive: true, mode: 448 });
   if (existsSync(paused) || running()) return;
   const stale = owner();
   if (existsSync(lock) && !running() && owner() === stale) remove(lock);
   try {
-    writeFileSync(lock, String(process.pid), { flag: "wx", mode: 384 });
+    writeFileSync2(lock, String(process.pid), { flag: "wx", mode: 384 });
   } catch (err) {
     if (err.code === "EEXIST") return;
     throw err;
@@ -790,7 +943,7 @@ function worker() {
   process.on("SIGINT", exit);
   process.on("SIGTERM", exit);
   const quit = () => {
-    if (owner() === process.pid) writeFileSync(paused, "", { mode: 384 });
+    if (owner() === process.pid) writeFileSync2(paused, "", { mode: 384 });
     exit();
   };
   let state = { act: "idle", task: null, computer: 0, helpers: [], born: 0 };
@@ -807,7 +960,7 @@ function worker() {
     if (previous === json) return;
     previous = json;
     const temp = status + ".tmp";
-    writeFileSync(temp, json, { mode: 384 });
+    writeFileSync2(temp, json, { mode: 384 });
     renameSync(temp, status);
   };
   setInterval(() => {
@@ -817,6 +970,7 @@ function worker() {
   const overlay = os === "darwin" && process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY !== "browser";
   watch({
     brains: brainRoots(process.env.ANTIGRAVITY_HOME),
+    data,
     pinCurrent: () => pinned,
     pendingMs: 30 * 6e4,
     parallel: () => parallel
@@ -856,7 +1010,7 @@ function worker() {
     report();
   }
   const channel = mkdtempSync("/private/tmp/busy-clawd-for-antigravity.");
-  const address = join3(channel, "crew");
+  const address = join4(channel, "crew");
   const cleanup = () => {
     remove(address);
     try {
@@ -892,7 +1046,7 @@ function worker() {
   const timeout = setTimeout(exit, 15e3);
   server.on("error", exit);
   server.listen(address, () => {
-    const args = ["-g", "-n", join3(runtime, "Busy Clawd for Antigravity.app"), "--args", "--plugin-bridge", address];
+    const args = ["-g", "-n", join4(runtime, "Busy Clawd for Antigravity.app"), "--args", "--plugin-bridge", address];
     if (process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_TEST === "1") args.push("--test");
     const launcher = spawn("/usr/bin/open", args, { stdio: "ignore" });
     launcher.on("error", exit);

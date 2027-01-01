@@ -14,7 +14,11 @@ const OTHER_ID = '33333333-3333-4333-8333-333333333333'
 function makeEnv() {
   const dir = mkdtempSync(join(tmpdir(), 'bcfa-events-'))
   const brain = join(dir, 'brain')
+  const annotations = join(dir, 'annotations')
+  const data = join(dir, 'data')
   mkdirSync(brain, { recursive: true })
+  mkdirSync(annotations, { recursive: true })
+  mkdirSync(data, { recursive: true })
   const logPath = (id: string) => {
     const p = join(brain, id, '.system_generated', 'logs')
     mkdirSync(p, { recursive: true })
@@ -28,8 +32,19 @@ function makeEnv() {
     }
     appendFileSync(logPath(id), JSON.stringify(rec) + '\n')
   }
+  const writeAnnotation = (id: string, opts: { title?: string; viewMs?: number; markedUnread?: boolean }) => {
+    const parts: string[] = []
+    if (opts.title !== undefined) parts.push(`title:${JSON.stringify(opts.title)}`)
+    if (opts.viewMs !== undefined) {
+      const sec = Math.floor(opts.viewMs / 1000)
+      const nanos = (opts.viewMs % 1000) * 1_000_000
+      parts.push(`last_user_view_time:{seconds:${sec}  nanos:${nanos}}`)
+    }
+    if (opts.markedUnread !== undefined) parts.push(`marked_as_unread:${opts.markedUnread}`)
+    writeFileSync(join(annotations, id + '.pbtxt'), parts.join('  ') + '\n')
+  }
   const cleanup = () => rmSync(dir, { recursive: true, force: true })
-  return { dir, brain, logPath, writeStep, cleanup }
+  return { dir, brain, annotations, data, logPath, writeStep, writeAnnotation, cleanup }
 }
 
 async function waitFor(get: () => Doing, predicate: (d: Doing) => boolean, timeoutMs = 4500): Promise<Doing> {
@@ -293,21 +308,86 @@ test('cold recovery finds a scheduled sleep from > 10 minutes ago and ignores al
   }
 })
 
-test('parallel desks keep unread dot after a live conversation finishes and clear it on next USER_INPUT', async () => {
+test('read receipts clear unread dot when viewed, honor marked_as_unread, and leak no annotation title', async () => {
   const env = makeEnv()
-  const { get, stop } = startWatch({ brains: [env.brain], parallel: () => true })
+  const { get, stop } = startWatch({ brains: [env.brain], data: env.data, parallel: () => true })
   try {
+    const startMs = Date.now()
+    env.writeAnnotation(MAIN_ID, { title: 'SECRET_ANNOTATION_TITLE_999', viewMs: startMs - 5000, markedUnread: false })
+    env.writeAnnotation(OTHER_ID, { title: 'OTHER_SECRET_TITLE', viewMs: startMs - 5000, markedUnread: false })
     env.writeStep(MAIN_ID, { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'chat 1' })
     env.writeStep(OTHER_ID, { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'chat 2' })
     await waitFor(get, d => (d.desks?.length ?? 0) === 2)
 
-    // Chat 1 finishes
-    env.writeStep(MAIN_ID, { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'finished 1' })
-    await waitFor(get, d => (d.desks?.filter(desk => desk.unread).length ?? 0) === 1, 6000)
+    // Chat 1 finishes -> 1 unread desk
+    const doneTime = new Date(Date.now() + 50)
+    env.writeStep(MAIN_ID, { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'finished 1' }, doneTime)
+    const withUnread = await waitFor(get, d => (d.desks?.filter(desk => desk.unread).length ?? 0) === 1, 6000)
+    assert.doesNotMatch(JSON.stringify(withUnread), /SECRET_ANNOTATION_TITLE|OTHER_SECRET_TITLE/i)
 
-    // Chat 1 gets a new user message -> unread clears
-    env.writeStep(MAIN_ID, { step_index: 2, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'follow up' })
-    await waitFor(get, d => (d.desks?.filter(desk => desk.unread).length ?? 0) === 0 && (d.desks?.length ?? 0) === 2)
+    // Wait past the short ending animation (~4.4s) or update view time >= doneTime -> unread clears and desk disappears.
+    env.writeAnnotation(MAIN_ID, { title: 'SECRET_ANNOTATION_TITLE_999', viewMs: doneTime.getTime() + 2000, markedUnread: false })
+    await waitFor(get, d => (d.desks?.filter(desk => desk.unread).length ?? 0) === 0 && (d.desks?.length ?? 0) === 1, 7000)
+
+    // User explicitly marks chat 1 unread even though viewMs > doneAt -> unread desk reappears.
+    env.writeAnnotation(MAIN_ID, { title: 'SECRET_ANNOTATION_TITLE_999', viewMs: doneTime.getTime() + 2000, markedUnread: true })
+    const marked = await waitFor(get, d => (d.desks?.filter(desk => desk.unread).length ?? 0) === 1 && (d.desks?.length ?? 0) === 2, 4000)
+    assert.doesNotMatch(JSON.stringify(marked), /SECRET_ANNOTATION_TITLE/i)
+  } finally {
+    stop()
+    env.cleanup()
+  }
+})
+
+test('restart restores unread desks finished within 12 h after parallel-since and ignores chats before parallel-since', async () => {
+  const env = makeEnv()
+  const now = Date.now()
+  const sinceDate = new Date(now - 60 * 60_000) // parallel-since = 1 hour ago
+  const marker = join(env.data, 'parallel-since')
+  writeFileSync(marker, '')
+  utimesSync(marker, sinceDate, sinceDate)
+
+  // Chat A: finished 30 min ago (after parallel-since, older than 10 min STALE), viewed 40 min ago -> UNREAD
+  const doneA = new Date(now - 30 * 60_000)
+  const pathA = env.logPath(MAIN_ID)
+  writeFileSync(pathA, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: new Date(now - 35 * 60_000).toISOString(), content: 'a' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: doneA.toISOString(), content: 'done a' },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n')
+  utimesSync(pathA, doneA, doneA)
+  env.writeAnnotation(MAIN_ID, { title: 'PRIVATE_CHAT_A', viewMs: now - 40 * 60_000, markedUnread: false })
+
+  // Chat B: finished 25 min ago, viewed 20 min ago (after done) -> READ (0 unread)
+  const doneB = new Date(now - 25 * 60_000)
+  const pathB = env.logPath(OTHER_ID)
+  writeFileSync(pathB, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: new Date(now - 28 * 60_000).toISOString(), content: 'b' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: doneB.toISOString(), content: 'done b' },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n')
+  utimesSync(pathB, doneB, doneB)
+  env.writeAnnotation(OTHER_ID, { title: 'PRIVATE_CHAT_B', viewMs: now - 20 * 60_000, markedUnread: false })
+
+  // Chat C: finished 2 hours ago (BEFORE parallel-since), viewed 3 hours ago -> IGNORED
+  const oldId = '44444444-4444-4444-8444-444444444444'
+  const doneC = new Date(now - 2 * 60 * 60_000)
+  const pathC = env.logPath(oldId)
+  writeFileSync(pathC, [
+    { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: new Date(now - 130 * 60_000).toISOString(), content: 'c' },
+    { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', status: 'DONE', created_at: doneC.toISOString(), content: 'done c' },
+  ].map(r => JSON.stringify(r)).join('\n') + '\n')
+  utimesSync(pathC, doneC, doneC)
+  env.writeAnnotation(oldId, { title: 'PRIVATE_CHAT_C', viewMs: now - 3 * 60 * 60_000, markedUnread: false })
+
+  const { get, stop } = startWatch({ brains: [env.brain], data: env.data, parallel: () => true })
+  try {
+    const restored = await waitFor(get, d => (d.desks?.length ?? 0) === 1 && d.desks?.[0]?.unread === true)
+    assert.equal(restored.desks?.length, 1)
+    assert.equal(restored.desks?.[0]?.unread, true)
+    assert.doesNotMatch(JSON.stringify(restored), /PRIVATE_CHAT/i)
+
+    // Now mark Chat A viewed -> unread clears to 0 desks
+    env.writeAnnotation(MAIN_ID, { title: 'PRIVATE_CHAT_A', viewMs: now, markedUnread: false })
+    await waitFor(get, d => (d.desks?.length ?? 0) === 0, 4000)
   } finally {
     stop()
     env.cleanup()

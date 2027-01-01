@@ -92,6 +92,7 @@ function worker() {
   const overlay = os === 'darwin' && process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY !== 'browser'
   watch({
     brains: brainRoots(process.env.ANTIGRAVITY_HOME),
+    data,
     pinCurrent: () => pinned,
     pendingMs: 30 * 60_000,
     parallel: () => parallel,

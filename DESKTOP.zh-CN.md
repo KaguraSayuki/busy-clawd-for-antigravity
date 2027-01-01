@@ -1,0 +1,141 @@
+# Busy Clawd for Antigravity 中文设置指南
+
+[KaguraSayuki/busy-clawd-for-antigravity](https://github.com/KaguraSayuki/busy-clawd-for-antigravity) 是 [busy-clawd-for-codex](https://github.com/KaguraSayuki/busy-clawd-for-codex) 面向 macOS 版 **Antigravity Desktop**（`com.google.antigravity`）的移植版，像素造型与动作来自 [samyin999 的 Busy Clawd](vendor/busy-clawd/README.md)。Mac 浮窗默认使用 Clawd，终端与本地浏览器回退视图使用小云。
+
+![Clawd 的状态与光环对照](docs/clawd-states.png)
+
+> 注：左侧与中间为正常工作与思考状态；仅在调用 `schedule` 定时等待时，头顶显示银灰色莫比乌斯光环。
+
+## 安装
+
+需要 **macOS 12+** 和 **Node.js 20+**（例如通过 Homebrew 安装 `brew install node`）。Antigravity 应用本身不内置 Node，启动脚本会依次查找 `/opt/homebrew/bin/node`、`/usr/local/bin/node`、`/usr/bin/node` 及 `PATH`。仓库已预编译 Apple Silicon 与 Intel 双架构的 macOS 浮窗程序，安装插件时无需 Xcode 或 npm。
+
+```sh
+git clone https://github.com/KaguraSayuki/busy-clawd-for-antigravity
+cd busy-clawd-for-antigravity
+agy plugin install ./plugins/busy-clawd-for-antigravity
+```
+
+`agy plugin install` 仅支持本地目录安装，插件会被复制到 `~/.gemini/config/plugins/busy-clawd-for-antigravity`。运行 `agy plugin list` 可确认 `busy-clawd-for-antigravity` 已处于 `enabled` 状态。
+
+安装完成后，开启一个新对话即可通过 `SessionStart` / `PreInvocation` 钩子自动启动浮窗；若新对话未自动拉起，重启一次 Antigravity 即可加载新插件钩子。
+
+### 更新、停用与卸载
+
+- **更新：** 先在右键菜单点击「退出 Busy Clawd for Antigravity」，在仓库目录运行 `git pull`，然后执行：
+  ```sh
+  agy plugin uninstall busy-clawd-for-antigravity
+  agy plugin install ./plugins/busy-clawd-for-antigravity
+  ```
+- **长期停用 / 重新启用：**
+  ```sh
+  agy plugin disable busy-clawd-for-antigravity
+  agy plugin enable busy-clawd-for-antigravity
+  ```
+- **卸载：** 先右键退出浮窗，再运行 `agy plugin uninstall busy-clawd-for-antigravity`。
+
+## 使用
+
+桌宠默认沿 Antigravity 输入框上沿排列。主 Clawd 靠右，多个主角从两端向内分布，子代理小助手坐在对应主角两侧。问答卡（`ask_question`）出现时，桌宠会抬升到卡片上方。点按 Clawd 或小助手可以挥手打招呼，右键或点按顶部菜单栏图标打开菜单。
+
+### 右键与菜单栏菜单
+
+- **设置… / 关闭设置**：打开或关闭内置设置面板。
+- **每个并行对话一只主 Clawd**：默认开启，可在菜单或「设置 → 动作」切换。每个活跃的本地对话对应一只主角；已完成但未读的对话会保留一只带红点的主角（最多保留最近 6 个），在 Antigravity 更新该对话的已读时间后自动撤下，手动将对话标为未读时红点也会重新出现。关闭后回到单一对话模式。
+- **锁定当前会话**：只跟随当前选中的对话，不被其他并行对话抢占焦点。
+- **输入框上沿 · 状态**：显示当前定位模式（`实时贴靠` / `保持上次实测位置` / `已隐藏` / `等待授权` / `未找到输入框` / `按窗口估算`）。
+- **实时跟随输入框**：默认开启。授权后实时查询 Antigravity 输入框边界；未授权或找不到控件边界时自动回退到窗口估算。
+- **估算布局 · 右侧分栏 / 双排输入框**：在窗口估算模式下，手动适配右侧分栏或双排展开的输入框高度。
+- **大小 1×、1.5×、2×、3×、4×**：调整绘制倍率，空间不足时自动缩小。
+- **退出 Busy Clawd for Antigravity**：退出浮窗与后台监听器，并在数据目录写入 `paused` 标记。当前会话后续模型调用不会重新拉起它，直到下一次新对话触发 `SessionStart` 才清除标记并恢复。
+
+### 辅助功能权限（可选）
+
+不授予辅助功能权限也能正常使用（按窗口尺寸估算贴靠位置）。如需精确跟随输入框上沿，请手动为已安装路径下的应用授权：
+
+`~/.gemini/config/plugins/busy-clawd-for-antigravity/runtime/Busy Clawd for Antigravity.app`
+
+- **macOS 27.3 及以上：** 在桌宠菜单点击「仅请求 Antigravity 定位权限…」，前往 **System Settings → Privacy & Security → System & App Protection Override** 为 **Busy Clawd for Antigravity** 选择 Antigravity。也可点「在访达中显示 Busy Clawd for Antigravity」定位当前运行的应用。
+- **旧版 macOS：** 在菜单点击「授权辅助功能…」，前往 **系统设置 → 隐私与安全性 → 辅助功能** 勾选 **Busy Clawd for Antigravity**。
+
+权限始终由用户手动授予，无需录屏权限。更新或重装插件后，若系统提示权限变化，请重新勾选当前版本。
+
+### 设置面板
+
+- **衣柜**：可在 **Clawd、经典蓝云、晚霞橙云** 之间切换角色。Clawd 内置 59 顶帽子、55 套服装、38 件配饰与 23 套团队装扮，可分别装扮主角与五位小助手。
+- **团队 / 收藏 / 定时换装**：一键套用预设团队、保存当前六人穿搭，或按本地时间与星期自动换装。
+- **动作**：调节动画模式（跟随系统 / 始终播放 / 静止）、小助手显示上限（0–5）、并行对话开关、「为定时等待中的主 Clawd 显示莫比乌斯光环」开关，以及各项细粒度动画开关（例如 **用量耗尽 → 坐在吧台旁** 默认关闭）。
+- **显示范围**：仅在当前桌面空间中 Antigravity 处于前台时显示。切到其他应用、切换桌面空间或最小化窗口时自动收起，菜单栏图标保持可见。
+
+## 事件与动作对照
+
+| Antigravity 日志事件 / 工具 | 桌宠动作 | 说明 |
+| --- | --- | --- |
+| `USER_INPUT` | 开始思考（`ponder`） | 开启新一轮，清空旧未读红点与临时状态 |
+| `run_command` / `call_mcp_tool` / `manage_task` / 其他工具 | 运行命令（`command`） | `GENERIC` 返回后保持约 1.8 秒，随后转入继续思考 |
+| `read_file` / `view_file` / `list_dir` / `grep_search` / `find_by_name` / `read_url_content` 等 | 读取与查找（`read`） | 含 `read_*`、`view_*`、`list_*`、`get_*`、`find_*`、`grep_*`、`search_*` |
+| `edit_file` / `write_file` / `replace_file_content` / `multi_replace_file_content` / `write_to_file` | 编辑文件（`code`） | 同一轮同时调用多工具时按优先级展示 |
+| `search_web` / 浏览器工具（名称含 `browser`） | 浏览网页（`web`） | 搜索与网页操作 |
+| `invoke_subagent` / `send_message` / `manage_subagents` / `define_subagent` / `run_workflow` / `swarm` | 协调子代理（`team`） | `send_message` 目标为 UUID 时附带纸飞机或屏幕通话 |
+| `ask_question` | 保持思考并抬升位置 | 预留问答卡高度，下一条结果或用户输入后恢复 |
+| `update_focus` / `update_steps` / `exit_plan_mode` | 不切换姿态 | 仅维持当前思考状态 |
+| `schedule`（`DurationSeconds` 为 5 秒至 12 小时） | 定时打盹（`sleep`） | 头顶亮起银灰色莫比乌斯环；新消息、定时触发、中断、出错或新工作会提前唤醒 |
+| 无工具调用的 `PLANNER_RESPONSE` | 本轮结束（`done`） | 庆祝约 4.4 秒后回到待机或保留未读红点 |
+| `GENERIC`（`status: "RUNNING"`） | 小终端运行中 | 后台任务亮起小终端，持续至本轮结束或 30 分钟超时 |
+| `GENERIC`（`status: "ERROR"` 或非零 `exit_code`） | 小终端红叉 | 命令失败后短暂展示约 5.5 秒 |
+| 子代理目录（第 0 步 `SYSTEM_MESSAGE` 含 `sender=<父UUID>`） | 小助手入座 / 嵌套小助手 | 最多 5 位入座，更多以主屏彩条表示；子代理的子代理坐在上级电脑上 |
+| 活跃期收到 `SYSTEM_MESSAGE`（`sender=<子代理UUID>`） | 收到来信 | 信封从屏幕递出 |
+| `CHECKPOINT` | 压缩上下文（`compact`） | 展示约 3 秒 |
+| `PLANNER_RESPONSE`（`status: "CANCELED"`） | 本轮被中断（`pause`） | 停在当前画面约 15 秒；子代理取消则合上电脑离开 |
+| `ERROR_MESSAGE`（`RESOURCE_EXHAUSTED` / `quota` / `rate limit` / `429`） | 用量受限（`spent`） | 趴键盘 / 热可可 / 吧台动画 |
+| `ERROR_MESSAGE`（`attempt N` / `503` / `No capacity` / `Unavailable` / `tls` / `timeout`） | 连接重试（`stuck`） | 信号闪烁，保持活跃等待重试 |
+| 其他 `ERROR_MESSAGE` | 连接或任务出错（`lost`） | 主角亮红叉；子代理报错则小屏冒烟后离开 |
+
+<a name="数据范围"></a>
+## 数据范围
+
+- **钩子行为**：`SessionStart` 与 `PreInvocation` 两条命令钩子同步执行但保持极快返回。`PreInvocation` 触发时，若 `paused` 存在或 `crew.pid` 指向的后台进程仍在运行，shell 快捷路径会直接输出 `{}` 并退出，不启动 Node。钩子**绝不读取 stdin**（其中包含用户输入）。
+- **读取的日志文件**：监听器以约 350 毫秒间隔轮询、约 1.75 秒扫描一次本地日志目录：
+  - `~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl`
+  - 若存在则同时扫描 `~/.gemini/antigravity-ide/brain/` 与 `~/.gemini/antigravity-cli/brain/`
+  - 设置 `ANTIGRAVITY_HOME` 时改为仅扫描 `$ANTIGRAVITY_HOME/brain/`
+- **已读回执（只读）**：并行模式下，监听器还会只读检查同级目录 `~/.gemini/antigravity/annotations/<uuid>.pbtxt`（单文件上限 64 KiB，按 `mtime` / `size` 缓存，单对话每 700 毫秒最多检查一次），仅通过正则提取 `last_user_view_time` 与 `marked_as_unread`，**忽略对话标题及其他字段**，也不写入或修改任何注释文件。数据目录中的空文件 `parallel-since` 以修改时间记录首次启用时刻，使重启后可恢复最近 12 小时内未读的对话，同时避免导入历史积压对话。若某对话尚无对应 `.pbtxt` 文件，则回退为仅在当前运行期观察到工作完成后显示红点。
+- **扫描边界与隐私**：最多追踪最近 48 份日志，单文件仅读取末尾 512 KiB（首次启动及每约 10 秒向前回溯 12 小时，对超过 10 分钟的旧日志仅检查末尾 64 KiB 以恢复未到期的定时打盹与最近完成的未读对话）。原始 `transcript.jsonl` 包含提示词、源码和命令输出，所有解析均在本机完成：代码仅解析步骤类型、状态、时间戳、`step_index`、工具名和退出码；仅对正文中 `sender=<uuid>`、子代理创建结果中的 `conversationId` 及错误类型做正则匹配。**不向浮窗传递任何提示词、标题、代码、路径、输出内容或对话 UUID**，小助手仅使用进程内递增数字编号。
+- **进程通信与本地状态**：
+  - 后台监听器与 macOS 浮窗通过 `/private/tmp/busy-clawd-for-antigravity.XXXXXX/crew` 一次性私有 Unix 套接字通信，不监听任何 TCP 端口（Linux 浏览器回退模式仅在 `127.0.0.1` 随机端口和随机路径前缀下提供服务）。
+  - 运行状态保存在 `~/.gemini/antigravity/plugin_data/busy-clawd-for-antigravity/`（或 `PLUGIN_DATA`），仅含 `crew.pid`、`paused`、`parallel-since` 和 `crew.json`（只记录 `pid`、`display`、`act`、`agents`、`drawn`、`mains`、`halos`、`sleeping`、`unread`、`placement`，不写入对话 ID、文本或坐标）。
+  - 衣柜、角色、倍率与布局偏好保存在 macOS `UserDefaults`（域 `io.github.kagurasayuki.busy-clawd-for-antigravity`）。
+- **定位权限边界**：辅助功能探针仅针对前台 Antigravity 窗口，启用 Electron 的 `AXManualAccessibility` 后只查询控件角色、层级与屏幕边界；不读取输入框文本、选区或窗口标题，不截屏，不模拟任何键鼠输入。
+- **生命周期与超时**：
+  - 结束动画保留约 4.4 秒，用量受限动画保留约 12 秒。
+  - 普通子代理静默约 2 分钟后退出；存在未结束工具调用或后台任务时最长保留 30 分钟；定时打盹最长支持 12 小时。
+  - 连续 30 分钟没有任何活跃/未读席位且未处于定时打盹时，后台监听器自动退出，下次模型调用时自动拉起。
+
+## 已知限制
+
+1. **按已完成步骤刷新**：Antigravity 会在每个步骤完成后追加写入 `transcript.jsonl`，因此单次长时间思考或文本生成期间，桌宠会停留在 `ponder` / `think` 姿态直到该步骤落盘。
+2. **停留在当前对话时的红点刷新时机**：实测 Antigravity 在切换进入对话时刷新 `annotations/<uuid>.pbtxt` 的 `last_user_view_time`，但若你一直停留在同一个对话窗口未切走，该时间戳不会随新回复持续推进；因此当前正在浏览的对话完成后若出现红点，切出再切回该对话（或继续发下一条消息）即可清除。
+3. **后台任务结束不单独通知**：`GENERIC` 的 `RUNNING` 状态点亮小终端后，持续至本轮结束或 30 分钟超时。
+4. **未授权时的位置估算**：问答卡与默认窗口估算沿用通用居中输入框几何参数；非标准侧栏宽度、多行输入或缩放比例下可能存在偏移，建议开启辅助功能权限获得实时贴靠。
+5. **平台范围**：仅提供 macOS 原生浮窗（以及 Linux 浏览器回退与终端模式），不包含 Windows 浮窗和独立宠物包，也不追踪无本地 `transcript.jsonl` 的云端/远端会话。
+
+## 从本地源码更新
+
+在仓库根目录执行以下命令重新构建、校验并覆盖安装插件（修改版本时请同步更新 `package.json` 与 `plugins/busy-clawd-for-antigravity/plugin.json`）：
+
+```sh
+npm ci --ignore-scripts
+npm run build
+sh scripts/build-mac.sh
+npm run check
+npm test
+node scripts/plugin-check.mjs
+agy plugin validate plugins/busy-clawd-for-antigravity --strict
+```
+
+更新前请先退出当前运行的浮窗，再重新安装：
+
+```sh
+agy plugin uninstall busy-clawd-for-antigravity
+agy plugin install ./plugins/busy-clawd-for-antigravity
+```
