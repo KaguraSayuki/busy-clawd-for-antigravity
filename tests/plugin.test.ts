@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -78,5 +78,46 @@ test('start.sh outputs exact {} and skips display in remote shells', () => {
     assert.equal(existsSync(join(dataDir, 'crew.pid')), false)
   } finally {
     rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('start.sh resolves NVM node when PATH omits node', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'bcfa-nvm-test-'))
+  try {
+    const dataDir = join(tmp, 'data')
+    const pluginRoot = join(tmp, 'plugin')
+    const nvmDir = join(tmp, 'nvm')
+    const nodeBin = join(nvmDir, 'versions', 'node', 'v22.99.0', 'bin', 'node')
+    const marker = join(tmp, 'invoked.txt')
+    mkdirSync(join(pluginRoot, 'runtime'), { recursive: true })
+    mkdirSync(join(nvmDir, 'alias'), { recursive: true })
+    mkdirSync(join(nvmDir, 'versions', 'node', 'v22.99.0', 'bin'), { recursive: true })
+    writeFileSync(join(pluginRoot, 'runtime', 'live.mjs'), 'process.exit(0)\n')
+    writeFileSync(join(nvmDir, 'alias', 'default'), '22\n')
+    writeFileSync(nodeBin, `#!/bin/sh\nprintf '%s' "$*" > "${marker}"\n`)
+    chmodSync(nodeBin, 0o755)
+
+    const hasSystemNode = ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node'].some(existsSync)
+    const r = spawnSync('/bin/sh', [join(root, 'scripts/start.sh'), 'session'], {
+      cwd: root,
+      env: {
+        HOME: tmp,
+        PATH: '/usr/bin:/bin',
+        NVM_DIR: nvmDir,
+        PLUGIN_ROOT: pluginRoot,
+        PLUGIN_DATA: dataDir,
+      },
+      encoding: 'utf8',
+      timeout: 5000,
+    })
+    assert.equal(r.status, 0)
+    assert.equal(r.stdout.trim(), '{}')
+    assert.equal(r.stderr, '')
+    if (!hasSystemNode) {
+      assert.equal(existsSync(marker), true)
+      assert.equal(readFileSync(marker, 'utf8'), `${join(pluginRoot, 'runtime/live.mjs')} session`)
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
   }
 })

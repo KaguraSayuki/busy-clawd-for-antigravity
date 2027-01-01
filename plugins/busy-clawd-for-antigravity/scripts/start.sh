@@ -35,6 +35,47 @@ done
 if [ -z "$node" ]; then
   node=$(command -v node 2>/dev/null || true)
 fi
+if [ -z "$node" ]; then
+  for candidate in \
+    "$HOME/.volta/bin/node" \
+    "$HOME/.fnm/current/bin/node" \
+    "$HOME/.local/share/mise/shims/node" \
+    "$HOME/.asdf/shims/node"; do
+    if [ -x "$candidate" ]; then
+      node="$candidate"
+      break
+    fi
+  done
+fi
+if [ -z "$node" ]; then
+  nvm_dir="${NVM_DIR:-$HOME/.nvm}"
+  if [ -r "$nvm_dir/alias/default" ]; then
+    def=$(tr -d ' \t\r\n' < "$nvm_dir/alias/default" 2>/dev/null || true)
+    case "$def" in
+      ''|*[!/a-zA-Z0-9._-]*) ;;
+      v*)
+        for candidate in "$nvm_dir/versions/node/$def/bin/node" "$nvm_dir/versions/node/${def}."*/bin/node; do
+          [ -x "$candidate" ] && node="$candidate"
+        done
+        ;;
+      [0-9]*)
+        for candidate in "$nvm_dir/versions/node/v$def/bin/node" "$nvm_dir/versions/node/v${def}."*/bin/node; do
+          [ -x "$candidate" ] && node="$candidate"
+        done
+        ;;
+    esac
+  fi
+  if [ -z "$node" ]; then
+    for candidate in "$nvm_dir"/versions/node/v2[0-9].*/bin/node "$nvm_dir"/versions/node/v[3-9][0-9].*/bin/node; do
+      [ -x "$candidate" ] && node="$candidate"
+    done
+  fi
+  if [ -z "$node" ]; then
+    for candidate in "$nvm_dir"/versions/node/v*/bin/node; do
+      [ -x "$candidate" ] && node="$candidate"
+    done
+  fi
+fi
 
 if [ -n "$node" ]; then
   unset NODE_OPTIONS NODE_PATH
