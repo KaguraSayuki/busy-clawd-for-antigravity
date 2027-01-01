@@ -26,14 +26,61 @@ if [ "$mode" = "prompt" ]; then
 fi
 
 node=""
-for candidate in /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do
-  if [ -x "$candidate" ]; then
-    node="$candidate"
-    break
-  fi
-done
+if [ "${BUSY_CLAWD_SYSTEM_NODES+set}" = "set" ]; then
+  for candidate in $BUSY_CLAWD_SYSTEM_NODES; do
+    if [ -x "$candidate" ]; then
+      node="$candidate"
+      break
+    fi
+  done
+else
+  for candidate in /opt/homebrew/bin/node /usr/local/bin/node /usr/bin/node; do
+    if [ -x "$candidate" ]; then
+      node="$candidate"
+      break
+    fi
+  done
+fi
 if [ -z "$node" ]; then
   node=$(command -v node 2>/dev/null || true)
+fi
+if [ -z "$node" ]; then
+  for candidate in \
+    "$HOME/.volta/bin/node" \
+    "$HOME/.fnm/current/bin/node" \
+    "$HOME/.local/share/fnm/aliases/default/bin/node" \
+    "$HOME/Library/Application Support/fnm/aliases/default/bin/node" \
+    "$HOME/.local/share/mise/shims/node" \
+    "$HOME/.asdf/shims/node"; do
+    if [ -x "$candidate" ]; then
+      node="$candidate"
+      break
+    fi
+  done
+fi
+if [ -z "$node" ]; then
+  nvm_dir="${NVM_DIR:-$HOME/.nvm}"
+  if [ -r "$nvm_dir/alias/default" ]; then
+    def=$(tr -d ' \t\r\n' < "$nvm_dir/alias/default" 2>/dev/null || true)
+    case "$def" in
+      ''|*[!/a-zA-Z0-9._-]*) ;;
+      v2[0-9]*|v[3-9][0-9]*)
+        for candidate in "$nvm_dir/versions/node/$def/bin/node" "$nvm_dir/versions/node/${def}."*/bin/node; do
+          [ -x "$candidate" ] && node="$candidate"
+        done
+        ;;
+      2[0-9]*|[3-9][0-9]*)
+        for candidate in "$nvm_dir/versions/node/v$def/bin/node" "$nvm_dir/versions/node/v${def}."*/bin/node; do
+          [ -x "$candidate" ] && node="$candidate"
+        done
+        ;;
+    esac
+  fi
+  if [ -z "$node" ]; then
+    for candidate in "$nvm_dir"/versions/node/v2[0-9].*/bin/node "$nvm_dir"/versions/node/v[3-9][0-9].*/bin/node; do
+      [ -x "$candidate" ] && node="$candidate"
+    done
+  fi
 fi
 
 if [ -n "$node" ]; then

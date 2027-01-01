@@ -1,6 +1,6 @@
 # Busy Clawd for Antigravity 中文设置指南
 
-[KaguraSayuki/busy-clawd-for-antigravity](https://github.com/KaguraSayuki/busy-clawd-for-antigravity) 是 [busy-clawd-for-codex](https://github.com/KaguraSayuki/busy-clawd-for-codex) 面向 macOS 版 **Antigravity Desktop**（`com.google.antigravity`）的移植版，像素造型与动作来自 [samyin999 的 Busy Clawd](vendor/busy-clawd/README.md)。Mac 浮窗默认使用 Clawd，终端与本地浏览器回退视图使用小云。
+[KaguraSayuki/busy-clawd-for-antigravity](https://github.com/KaguraSayuki/busy-clawd-for-antigravity) 是 [busy-clawd-for-codex](https://github.com/KaguraSayuki/busy-clawd-for-codex) 面向 macOS 版 **Antigravity Desktop**（`com.google.antigravity` 与 `com.google.GeminiMacOS` / `Gemini.app`）的移植版，像素造型与动作来自 [samyin999 的 Busy Clawd](vendor/busy-clawd/README.md)。Mac 浮窗默认使用 Clawd，终端与本地浏览器回退视图使用小云。
 
 ![Clawd 的状态与光环对照](docs/states.png)
 
@@ -8,7 +8,7 @@
 
 ## 安装
 
-需要 **macOS 12+** 和 **Node.js 20+**（例如通过 Homebrew 安装 `brew install node`）。Antigravity 应用本身不内置 Node，启动脚本会依次查找 `/opt/homebrew/bin/node`、`/usr/local/bin/node`、`/usr/bin/node` 及 `PATH`。仓库已预编译 Apple Silicon 与 Intel 双架构的 macOS 浮窗程序，安装插件时无需 Xcode 或 npm。
+需要 **macOS 12+** 和 **Node.js 20+**（例如通过 Homebrew 安装 `brew install node`，也支持 NVM / Volta / fnm / mise / asdf）。Antigravity 应用本身不内置 Node，启动脚本会依次查找 `/opt/homebrew/bin/node`、`/usr/local/bin/node`、`/usr/bin/node`、`PATH` 以及常见版本管理器目录。仓库已预编译 Apple Silicon 与 Intel 双架构的 macOS 浮窗程序，安装插件时无需 Xcode 或 npm。
 
 ```sh
 git clone https://github.com/KaguraSayuki/busy-clawd-for-antigravity

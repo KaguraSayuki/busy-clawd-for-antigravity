@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import WebKit
 import ApplicationServices
 
@@ -7,19 +8,33 @@ private let plugin = args.count >= 3 && args[1] == "--plugin-bridge"
 private let smoke = !plugin && args.dropFirst(2).contains("--smoke-test")
 private let isolated = smoke || (plugin && args.dropFirst(3).contains("--test"))
 private let targetID = "com.google.antigravity"
+private let targetIDs: Set<String> = [targetID, "com.google.GeminiMacOS"]
+private let targetBundleOptionKey: String? = {
+    guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "kAXTrustedCheckOptionTargetBundleIdentifier") else {
+        return nil
+    }
+    return sym.assumingMemoryBound(to: CFString?.self).pointee as String?
+}()
 private let zoomLevels: [CGFloat] = [1, 1.5, 2, 3, 4]
 private let html = plugin ? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("index.html")
     : URL(fileURLWithPath: args.dropFirst().first ?? "").standardizedFileURL.resolvingSymlinksInPath()
 
 // macOS 27.3 split assistive apps from general app control. A global check
 // does not tell us whether this specific target has been allowed.
-private func accessOptions(prompt: Bool) -> [String: Any] {
+private func accessOptions(prompt: Bool, target: String = targetID) -> [String: Any] {
     var query: [String: Any] = [:]
-    if #available(macOS 27.3, *) {
-        query[kAXTrustedCheckOptionTargetBundleIdentifier as String] = targetID
+    if #available(macOS 27.3, *), let key = targetBundleOptionKey {
+        query[key] = target
     }
     if prompt { query[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String] = true }
     return query
+}
+
+// Passing a non-nil empty CFDictionary to AXIsProcessTrustedWithOptions
+// crashes in HIServices (CFGetTypeID(NULL)) on macOS 15. Pass nil when empty.
+private func isTrusted(prompt: Bool, target: String) -> Bool {
+    let query = accessOptions(prompt: prompt, target: target)
+    return AXIsProcessTrustedWithOptions(query.isEmpty ? nil : query as CFDictionary)
 }
 
 // LaunchServices starts the independently permissioned accessory app. Connect
@@ -94,6 +109,7 @@ private final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandle
     private var question = false
     private var placement = "hidden"
     private var window: Target?
+    private var lastBundleID = targetID
     private var measured: Composer?
     private var lastSuccess: TimeInterval = 0
     private var searchStarted: TimeInterval = 0
@@ -105,6 +121,7 @@ private final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandle
     private struct Target: Equatable {
         let pid: pid_t
         let id: CGWindowID
+        let bundleID: String
         let frame: CGRect
     }
     private(set) var settings = false
@@ -231,11 +248,12 @@ private final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandle
     private func smokeTest() {
         verifyGeometry()
         if #available(macOS 27.3, *) {
-            let key = kAXTrustedCheckOptionTargetBundleIdentifier as String
+            guard let key = targetBundleOptionKey else { fail("targeted access") }
             let query = accessOptions(prompt: false)
             guard query.count == 1, query[key] as? String == targetID,
                   accessOptions(prompt: true)[key] as? String == targetID else { fail("targeted access") }
         }
+        _ = isTrusted(prompt: false, target: targetID)
         guard !panel.collectionBehavior.contains(.canJoinAllSpaces), !panel.isVisible,
               panel.collectionBehavior.contains(.fullScreenAuxiliary),
               makeMenu().item(withTitle: "大小 1.5×") != nil else { fail("Space isolation or zoom menu") }
@@ -394,7 +412,7 @@ private final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandle
             resumeAfter = now + 0.25
         } else if event.name == NSWorkspace.didTerminateApplicationNotification {
             let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            if app?.bundleIdentifier == targetID || (window != nil && app?.processIdentifier == window?.pid) {
+            if (app?.bundleIdentifier.map(targetIDs.contains) == true) || (window != nil && app?.processIdentifier == window?.pid) {
                 hide(clearCache: true)
             } else {
                 updateAnchor()
@@ -406,7 +424,8 @@ private final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandle
 
     private func currentTarget() -> Target? {
         guard !isolated, now > resumeAfter,
-              let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == targetID,
+              let app = NSWorkspace.shared.frontmostApplication,
+              let bundleID = app.bundleIdentifier, targetIDs.contains(bundleID),
               !app.isHidden, !app.isTerminated, let screen = NSScreen.screens.first,
               let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                        kCGNullWindowID) as? [[String: Any]] else { return nil }
@@ -421,15 +440,16 @@ private final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandle
             let appKit = CGRect(x: frame.minX, y: screen.frame.maxY - frame.maxY,
                                 width: frame.width, height: frame.height)
             guard NSScreen.screens.contains(where: { $0.frame.intersects(appKit) }) else { continue }
-            return Target(pid: app.processIdentifier, id: id, frame: frame)
+            return Target(pid: app.processIdentifier, id: id, bundleID: bundleID, frame: frame)
         }
         return nil
     }
 
     private func updateAnchor() {
         guard let target = currentTarget() else { hide(); return }
+        lastBundleID = target.bundleID
         if precise && !probing {
-            let allowed = AXIsProcessTrustedWithOptions(accessOptions(prompt: false) as CFDictionary)
+            let allowed = isTrusted(prompt: false, target: target.bundleID)
             if allowed != trusted {
                 trusted = allowed
                 epoch += 1
@@ -634,7 +654,7 @@ private final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandle
     }
     @objc private func requestAccess() {
         guard plugin, precise, !isolated else { return }
-        _ = AXIsProcessTrustedWithOptions(accessOptions(prompt: true) as CFDictionary)
+        _ = isTrusted(prompt: true, target: window?.bundleID ?? lastBundleID)
     }
     @objc private func revealApp() {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])

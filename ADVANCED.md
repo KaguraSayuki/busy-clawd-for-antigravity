@@ -33,7 +33,7 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
    - `SessionStart` runs `/bin/sh ./scripts/start.sh session`, which clears any `paused` marker and launches the detached Node watcher if not already running.
    - `PreInvocation` runs `/bin/sh ./scripts/start.sh prompt`. Because `PreInvocation` fires synchronously before every model call, `start.sh` takes a fast shell path: if `paused` exists or `crew.pid` refers to a live process, it prints `{}` and exits immediately without invoking Node.
    - Hooks never read stdin (which contains the user's prompt) and always emit `{}` on stdout to satisfy Antigravity's strict protojson parser.
-   - Node lookup order in `start.sh`: `/opt/homebrew/bin/node`, `/usr/local/bin/node`, `/usr/bin/node`, then `command -v node`.
+   - Node lookup order in `start.sh`: `/opt/homebrew/bin/node`, `/usr/local/bin/node`, `/usr/bin/node`, `command -v node`, then version managers (Volta, fnm, mise, asdf, and `$NVM_DIR` for Node 20+).
 
 2. **Transcript Watcher (`src/events.ts`, `src/plugin.ts`):**
    - Polls local Antigravity transcripts every ~350 ms (directory scan every ~1.75 s) across `~/.gemini/antigravity/brain`, `~/.gemini/antigravity-ide/brain`, and `~/.gemini/antigravity-cli/brain` (or only `$ANTIGRAVITY_HOME/brain` when `ANTIGRAVITY_HOME` is set).
@@ -43,7 +43,7 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
    - Exits automatically after 30 minutes with no active/unread desks and no active sleep timer.
 
 3. **Native macOS Host (`native/BusyClawdForAntigravity.swift`, `native/Composer.swift`):**
-   - Accessory (`LSUIElement`) transparent `NSPanel` + `WKWebView` targeting bundle identifier `com.google.antigravity`.
+   - Accessory (`LSUIElement`) transparent `NSPanel` + `WKWebView` targeting bundle identifiers `com.google.antigravity` and `com.google.GeminiMacOS` (`Gemini.app`).
    - Hides when Antigravity is not frontmost or across Space transitions.
    - Sets `AXManualAccessibility` on Antigravity to probe the Electron accessibility tree for composer role, hierarchy, and screen bounds (optional Accessibility permission; falls back to window-based estimates when unavailable). Never reads text values, titles, or screenshots and never synthesizes input.
 

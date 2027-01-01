@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -78,5 +78,51 @@ test('start.sh outputs exact {} and skips display in remote shells', () => {
     assert.equal(existsSync(join(dataDir, 'crew.pid')), false)
   } finally {
     rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('start.sh resolves NVM Node 20+ when PATH omits node and skips Node < 20', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'bcfa-nvm-test-'))
+  try {
+    const dataDir = join(tmp, 'data')
+    const pluginRoot = join(tmp, 'plugin')
+    const nvmDir = join(tmp, 'nvm')
+    const oldBin = join(nvmDir, 'versions', 'node', 'v18.20.0', 'bin', 'node')
+    const newBin = join(nvmDir, 'versions', 'node', 'v22.99.0', 'bin', 'node')
+    const marker = join(tmp, 'invoked.txt')
+    mkdirSync(join(pluginRoot, 'runtime'), { recursive: true })
+    mkdirSync(join(nvmDir, 'alias'), { recursive: true })
+    mkdirSync(join(nvmDir, 'versions', 'node', 'v18.20.0', 'bin'), { recursive: true })
+    mkdirSync(join(nvmDir, 'versions', 'node', 'v22.99.0', 'bin'), { recursive: true })
+    writeFileSync(join(pluginRoot, 'runtime', 'live.mjs'), 'process.exit(0)\n')
+    writeFileSync(oldBin, `#!/bin/sh\nprintf 'OLD:%s' "$*" > "${marker}"\n`)
+    writeFileSync(newBin, `#!/bin/sh\nprintf 'NEW:%s' "$*" > "${marker}"\n`)
+    chmodSync(oldBin, 0o755)
+    chmodSync(newBin, 0o755)
+
+    for (const def of ['22', '18', 'lts/*']) {
+      rmSync(marker, { force: true })
+      writeFileSync(join(nvmDir, 'alias', 'default'), def + '\n')
+      const r = spawnSync('/bin/sh', [join(root, 'scripts/start.sh'), 'session'], {
+        cwd: root,
+        env: {
+          HOME: tmp,
+          PATH: '/usr/bin:/bin',
+          BUSY_CLAWD_SYSTEM_NODES: '',
+          NVM_DIR: nvmDir,
+          PLUGIN_ROOT: pluginRoot,
+          PLUGIN_DATA: dataDir,
+        },
+        encoding: 'utf8',
+        timeout: 5000,
+      })
+      assert.equal(r.status, 0)
+      assert.equal(r.stdout.trim(), '{}')
+      assert.equal(r.stderr, '')
+      assert.equal(existsSync(marker), true, 'expected NVM Node 20+ to run for alias/default=' + def)
+      assert.equal(readFileSync(marker, 'utf8'), `NEW:${join(pluginRoot, 'runtime/live.mjs')} session`)
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
   }
 })
