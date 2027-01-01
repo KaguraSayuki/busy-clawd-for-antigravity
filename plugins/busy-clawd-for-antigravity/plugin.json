@@ -1,0 +1,16 @@
+{
+  "name": "busy-clawd-for-antigravity",
+  "displayName": "Busy Clawd for Antigravity",
+  "version": "0.1.0",
+  "description": "一只跟随本地 Antigravity 对话工作的像素小螃蟹。Mac 浮窗贴在输入框上沿，每个并行对话各有一只主 Clawd，叫来子代理时最多显示五位小助手。",
+  "logo": "assets/clawd.png",
+  "author": {
+    "name": "KaguraSayuki, based on Busy Clawd for Codex / Busy Codex by RishiGitH / Busy Clawd by samyin999"
+  },
+  "homepage": "https://github.com/KaguraSayuki/busy-clawd-for-antigravity#readme",
+  "repository": "https://github.com/KaguraSayuki/busy-clawd-for-antigravity",
+  "suggestedPrompts": [
+    "如何启用 Busy Clawd for Antigravity 桌宠？",
+    "桌宠没有出现在 Antigravity 输入框上沿怎么办？"
+  ]
+}

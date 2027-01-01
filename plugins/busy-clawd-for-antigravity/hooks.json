@@ -1,0 +1,18 @@
+{
+  "busy-clawd-for-antigravity": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/bin/sh ./scripts/start.sh session",
+        "timeout": 5
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/bin/sh ./scripts/start.sh prompt",
+        "timeout": 5
+      }
+    ]
+  }
+}

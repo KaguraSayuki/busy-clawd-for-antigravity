@@ -1,0 +1,82 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { spawnSync } from 'node:child_process'
+
+const root = resolve('plugins/busy-clawd-for-antigravity')
+const json = (file: string) => JSON.parse(readFileSync(file, 'utf8'))
+
+test('the plugin ships a valid Antigravity manifest and root hooks.json', () => {
+  const plugin = json(join(root, 'plugin.json'))
+  const pkg = json('package.json')
+  assert.equal(plugin.name, 'busy-clawd-for-antigravity')
+  assert.equal(plugin.displayName, 'Busy Clawd for Antigravity')
+  assert.equal(plugin.version, pkg.version)
+  assert.equal(pkg.name, plugin.name)
+  assert.ok(pkg.bin[plugin.name])
+  assert.equal(plugin.repository, 'https://github.com/KaguraSayuki/' + plugin.name)
+  assert.ok(existsSync(join(root, plugin.logo)))
+  assert.ok(existsSync(join(root, 'skills/busy-clawd-for-antigravity/SKILL.md')))
+
+  // Antigravity requires hooks.json directly at the plugin root.
+  assert.equal(existsSync(join(root, 'hooks/hooks.json')), false)
+  const hooks = json(join(root, 'hooks.json'))
+  const named = hooks['busy-clawd-for-antigravity']
+  assert.ok(named)
+  assert.deepEqual(Object.keys(named), ['SessionStart', 'PreInvocation'])
+  for (const [event, mode] of [['SessionStart', 'session'], ['PreInvocation', 'prompt']] as const) {
+    const handler = named[event][0]
+    assert.equal(handler.type, 'command')
+    assert.equal(handler.command, '/bin/sh ./scripts/start.sh ' + mode)
+    assert.ok(handler.timeout <= 5)
+  }
+  const guide = readFileSync('README.md', 'utf8')
+  for (const term of ['agy plugin install', 'SessionStart', 'PreInvocation']) {
+    assert.ok(guide.includes(term), 'README missing ' + term)
+  }
+})
+
+test('the plugin ships the renderer, watcher and both Mac slices without package installation', () => {
+  for (const name of [
+    'index.html',
+    'style.css',
+    'web.js',
+    'mark.svg',
+    'live.mjs',
+    'Busy Clawd for Antigravity.app/Contents/Info.plist',
+  ]) {
+    assert.ok(statSync(join(root, 'runtime', name)).size > 0)
+  }
+  const host = readFileSync(join(root, 'runtime/Busy Clawd for Antigravity.app/Contents/MacOS/BusyClawdForAntigravity'))
+  assert.equal(host.readUInt32BE(0), 0xcafebabe)
+  assert.equal(host.readUInt32BE(4), 2)
+  assert.deepEqual([host.readUInt32BE(8), host.readUInt32BE(28)].sort(), [0x1000007, 0x100000c].sort())
+})
+
+test('start.sh outputs exact {} and skips display in remote shells', () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bcfa-plugin-test-'))
+  try {
+    const r = spawnSync('/bin/sh', ['./scripts/start.sh', 'prompt'], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PLUGIN_ROOT: root,
+        PLUGIN_DATA: dataDir,
+        SSH_CONNECTION: 'remote',
+        ANTIGRAVITY_HOME: join(dataDir, 'never-created'),
+      },
+      input: '{"lastUserInput":"private secret prompt"}',
+      encoding: 'utf8',
+      timeout: 5000,
+    })
+    assert.equal(r.status, 0)
+    assert.equal(r.stdout.trim(), '{}')
+    assert.equal(r.stderr, '')
+    assert.equal(existsSync(join(dataDir, 'never-created')), false)
+    assert.equal(existsSync(join(dataDir, 'crew.pid')), false)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
