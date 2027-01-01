@@ -71,7 +71,7 @@ struct Composer: Equatable {
             let r = node.rect
             guard validBox(r, in: w) else { continue }
             let sameColumn = previous.map { abs($0.minX - r.minX) <= 6 && abs($0.maxX - r.maxX) <= 6 } ?? false
-            let aligned = abs(w.maxY - r.maxY - 16) <= 3
+            let aligned = (10...28).contains(w.maxY - r.maxY)
             let containsEditor = text.map {
                 r.insetBy(dx: -2, dy: -2).contains($0) && r.maxY - $0.maxY <= 120
             } ?? false
@@ -80,8 +80,8 @@ struct Composer: Equatable {
             let hasEndButton = nodes.prefix(index).contains { child in
                 let b = child.rect
                 return child.isButton && (12...60).contains(b.height) && (10...72).contains(b.width)
-                    && (10...38).contains(r.maxY - b.midY)
-                    && (8...42).contains(min(b.midX - r.minX, r.maxX - b.midX))
+                    && (10...48).contains(r.maxY - b.midY)
+                    && (8...76).contains(min(b.midX - r.minX, r.maxX - b.midX))
             }
             guard containsEditor || (aligned && (hasEndButton || sameColumn)) else { continue }
             // A thumbnail is part of the input. A spare row above an already
@@ -90,7 +90,7 @@ struct Composer: Equatable {
                 child.isContainer && isInnerBox(child.rect, of: r, question: question)
                     && (text.map { child.rect.insetBy(dx: -2, dy: -2).contains($0) } ?? true)
             }) { continue }
-            var score = abs(w.maxY - r.maxY - 16) * 6 + max(0, 44 - r.height) * 2
+            var score = max(0, abs(w.maxY - r.maxY - 19) - 3) * 6 + max(0, 44 - r.height) * 2
             score += abs(r.width - (previous?.width ?? 736)) * 0.03
             score -= min(r.height, 900) / 1000
             if sameColumn { score -= 1 }
@@ -479,6 +479,15 @@ func verifyGeometry() {
     let narrow = CGRect(x: 0, y: 0, width: 410, height: 320)
     let compact = Composer.estimate(in: narrow, sidePanel: false, question: true)
     precondition(narrow.contains(compact.layout(window: narrow, top: 320, zoom: 4)!.frame))
+
+    // Antigravity 2000x1254 split-pane composer (22 pt bottom inset, 80 pt tall).
+    let agyW = CGRect(x: 0, y: 0, width: 2000, height: 1254)
+    let agyBox = CGRect(x: 251, y: 1152, width: 767, height: 80)
+    let agyEditor = Control(role: "AXTextArea", rect: CGRect(x: 284, y: 1168, width: 680, height: 20))
+    let agySend = Control(role: "AXButton", rect: CGRect(x: 945, y: 1198, width: 26, height: 26))
+    let agyGroup = Control(role: "AXGroup", rect: agyBox)
+    precondition(Composer.containerIndex([agyEditor, agyGroup], in: agyW, previous: nil) == 1)
+    precondition(Composer.containerIndex([agySend, agyGroup], in: agyW, previous: nil) == 1)
 }
 
 // Confined to the probe queue for the life of one foreground Antigravity window.
@@ -569,6 +578,76 @@ final class ComposerProbe {
         return nodes
     }
 
+    private func targetWindow(matching w: CGRect) -> AXUIElement? {
+        for key in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            var ref: CFTypeRef?
+            if inBudget, AXUIElementCopyAttributeValue(app, key as CFString, &ref) == .success,
+               let win = asElement(ref) {
+                return win
+            }
+        }
+        var listRef: CFTypeRef?
+        guard inBudget, AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &listRef) == .success,
+              let list = listRef as? [AXUIElement] else { return nil }
+        for win in list {
+            guard inBudget else { break }
+            if let attrs = attributes(win),
+               CFGetTypeID(attrs[1]) == AXValueGetTypeID(), CFGetTypeID(attrs[2]) == AXValueGetTypeID() {
+                var origin = CGPoint.zero, size = CGSize.zero
+                if AXValueGetValue(attrs[1] as! AXValue, .cgPoint, &origin),
+                   AXValueGetValue(attrs[2] as! AXValue, .cgSize, &size),
+                   abs(origin.x - w.minX) <= 4, abs(origin.y - w.minY) <= 4,
+                   abs(size.width - w.width) <= 4, abs(size.height - w.height) <= 4 {
+                    return win
+                }
+            }
+        }
+        return list.first
+    }
+
+    // Bounded BFS over the foreground window when hit-testing misses (e.g.
+    // arbitrary split widths or focus sitting in the side browser URL bar).
+    private func findEditorInWindow(window w: CGRect) -> AXUIElement? {
+        guard let root = targetWindow(matching: w) else { return nil }
+        var queue: [AXUIElement] = [root]
+        var cursor = 0
+        let maxVisited = 240
+        while cursor < queue.count, cursor < maxVisited, inBudget {
+            let item = queue[cursor]
+            cursor += 1
+            AXUIElementSetMessagingTimeout(item, 0.02)
+            if cursor > 1, let attrs = attributes(item), let role = attrs[0] as? String {
+                var origin = CGPoint.zero, size = CGSize.zero
+                if CFGetTypeID(attrs[1]) == AXValueGetTypeID(), CFGetTypeID(attrs[2]) == AXValueGetTypeID(),
+                   AXValueGetType(attrs[1] as! AXValue) == .cgPoint, AXValueGetType(attrs[2] as! AXValue) == .cgSize,
+                   AXValueGetValue(attrs[1] as! AXValue, .cgPoint, &origin),
+                   AXValueGetValue(attrs[2] as! AXValue, .cgSize, &size),
+                   origin.x.isFinite, origin.y.isFinite, size.width.isFinite, size.height.isFinite,
+                   size.width > 0, size.height > 0 {
+                    let rect = CGRect(origin: origin, size: size)
+                    let control = Control(role: role, rect: rect)
+                    if control.isEditor && Composer.editor([control], in: w) != nil {
+                        return item
+                    }
+                    // Prune subtrees outside the lower composer region.
+                    if rect.maxY < w.maxY - 420 || rect.maxX < w.minX + 80 || rect.minX > w.minX + w.width * 0.75 {
+                        continue
+                    }
+                }
+            }
+            guard queue.count < maxVisited, inBudget else { continue }
+            var kidsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(item, kAXChildrenAttribute as CFString, &kidsRef) == .success,
+               let kids = kidsRef as? [AXUIElement] {
+                for kid in kids {
+                    if queue.count >= maxVisited { break }
+                    queue.append(kid)
+                }
+            }
+        }
+        return nil
+    }
+
     func measure(window w: CGRect, previous: CGRect?, split: Bool, question: Bool = false) -> Composer? {
         until = ProcessInfo.processInfo.systemUptime + 0.14
         let cached = container
@@ -617,25 +696,30 @@ final class ComposerProbe {
         }
         if body == nil {
             if let box = fallback ?? previous {
-                // The stop button becomes send when a draft is nonempty. Both
-                // it and the add button keep the same centers in the toolbar.
-                add(box.maxX - 22, w.maxY - 38)
-                add(box.minX + 22, w.maxY - 38)
-                add(box.midX, box.minY + 23)
+                // Probe the previously known composer editor row and toolbar first.
+                add(box.minX + min(90, box.width * 0.25), box.minY + 24)
+                add(box.midX, box.minY + 24)
+                add(box.maxX - 56, box.maxY - 22)
+                add(box.minX + 22, box.maxY - 22)
             }
             let full = Composer.estimate(in: w, sidePanel: false, question: false).box
             let half = Composer.estimate(in: w, sidePanel: true, question: false).box
-            for r in split ? [half, full] : [full, half] {
-                add(r.midX - 30, w.maxY - 90)
-                add(r.midX - 30, w.maxY - 38)
-                add(r.maxX - 22, w.maxY - 38)
+            let leftXs: [CGFloat] = [w.minX + 340, half.midX - 30, half.maxX - 56, w.minX + 120]
+            let fullXs: [CGFloat] = [full.midX - 30, full.minX + 80, full.maxX - 56]
+            let ys: [CGFloat] = [w.maxY - 76, w.maxY - 64, w.maxY - 90, w.maxY - 43]
+            for xs in [leftXs, fullXs] {
+                for y in ys {
+                    for x in xs { add(x, y) }
+                }
             }
-            add(w.minX + w.width * 0.32, w.maxY - 88)
+            add(w.minX + w.width * 0.32, w.maxY - 76)
             add(w.midX, w.maxY - 136)
             for point in points {
                 guard inBudget, body == nil else { break }
                 inspect(chain(from: hit(point)))
-                if fallback != nil && point.y < w.maxY - 60 { break }
+            }
+            if body == nil && fallback == nil && inBudget, let found = findEditorInWindow(window: w) {
+                inspect(chain(from: found))
             }
         }
         func sample(_ p: CGPoint, limit: Int = 9) -> [Hit] {

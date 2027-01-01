@@ -1,4 +1,4 @@
-// Render docs/wardrobe.png (1320x1080) by capturing the built native settings UI in Chrome.
+// Render docs/settings.png (1320x1080) by capturing the built native settings UI in Chrome.
 import { chromium } from 'playwright-core'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
@@ -26,8 +26,8 @@ export async function renderWardrobe() {
       window.updateDoing(doing, false)
     })
     await page.waitForTimeout(3000)
-    await page.screenshot({ path: 'docs/wardrobe.png' })
-    console.log('Rendered docs/wardrobe.png')
+    await page.screenshot({ path: 'docs/settings.png' })
+    console.log('Rendered docs/settings.png')
   } finally {
     await browser.close()
   }

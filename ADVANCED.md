@@ -136,7 +136,7 @@ Run the native macOS WebKit & `Composer` geometry smoke test (headless, touches 
   dist/index.html --smoke-test
 ```
 
-Regenerate the documentation cover, social preview, composer demo, wardrobe screenshot, and state comparison (`docs/looks.gif`, `docs/social.png`, `docs/response.gif`, `docs/wardrobe.png`, `docs/clawd-states.png`; requires Google Chrome installed for Playwright):
+Regenerate the documentation cover, social preview, composer demo, wardrobe screenshot, and state comparison (`docs/cover.gif`, `docs/social-card.png`, `docs/turn.gif`, `docs/settings.png`, `docs/states.png`; requires Google Chrome installed for Playwright):
 
 ```sh
 npm run build

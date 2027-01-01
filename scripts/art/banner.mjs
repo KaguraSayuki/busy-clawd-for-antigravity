@@ -1,4 +1,4 @@
-// Render docs/looks.gif (1200x480) and docs/social.png (1280x640) using only synthetic activity.
+// Render docs/cover.gif (1200x480) and docs/social-card.png (1280x640) using only synthetic activity.
 import { chromium } from 'playwright-core'
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
@@ -69,14 +69,14 @@ export async function renderBanner() {
       if (i === 2) {
         await page.setViewportSize({ width: 1280, height: 640 })
         await page.evaluate(p => window.paintCrew(p), parts)
-        await page.screenshot({ path: 'docs/social.png' })
+        await page.screenshot({ path: 'docs/social-card.png' })
         await page.setViewportSize({ width: 1200, height: 480 })
       }
     }
     await sharp(Buffer.concat(frames), { raw: { width: 1200, height: 480 * frames.length, channels: 3, pageHeight: 480 } })
       .gif({ delay: frames.map(() => 100), loop: 0, effort: 4, dither: 0 })
-      .toFile('docs/looks.gif')
-    console.log('Rendered docs/looks.gif and docs/social.png')
+      .toFile('docs/cover.gif')
+    console.log('Rendered docs/cover.gif and docs/social-card.png')
   } finally {
     Math.random = origRandom
     await browser.close()

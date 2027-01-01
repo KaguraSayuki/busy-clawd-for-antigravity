@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/looks.gif" width="100%" alt="Busy Clawd for Antigravity · Clawd 在键盘上敲代码，小助手分坐两边">
+  <img src="docs/cover.gif" width="100%" alt="Busy Clawd for Antigravity · Clawd 在键盘上敲代码，小助手分坐两边">
 </p>
 
 <p align="center">
@@ -12,9 +12,9 @@
 
 装上 **Busy Clawd for Antigravity**，Clawd 就会坐在 macOS 版 **Antigravity Desktop** 输入框上沿。一个对话在读代码，另一个在跑命令，两只 Clawd 就各忙各的。叫来子代理时，小助手也会搬着电脑加入；设了定时等待时，它会戴上银灰光环打盹。忙完后带着红点等你回来，全部清空后，桌边留下一只待机的 Clawd。
 
-![Clawd 从思考到执行命令、改代码、协同和完成的桌面浮窗演示](docs/response.gif)
+![Clawd 从思考到执行命令、改代码、协同和完成的桌面浮窗演示](docs/turn.gif)
 
-**想换个角色？** 右键点桌宠，打开 **设置 → 衣柜 → 角色**，可以在 **Clawd、经典蓝云、晚霞橙云** 之间随时切换。主角和小助手还能分别换装。[看看衣柜](docs/wardrobe.png)
+**想换个角色？** 右键点桌宠，打开 **设置 → 衣柜 → 角色**，可以在 **Clawd、经典蓝云、晚霞橙云** 之间随时切换。主角和小助手还能分别换装。[看看衣柜](docs/settings.png)
 
 <a name="actions"></a>
 ## 看懂 Clawd 的动作
@@ -56,7 +56,7 @@
 
 在 Mac 浮窗里，本轮结束时，Clawd 会先庆祝约 4.4 秒，并留下未读红点。监听器只读查询本机 Antigravity 的已读时间（`annotations/<uuid>.pbtxt` 中的 `last_user_view_time` 与 `marked_as_unread`）：切去读完对应对话后红点自动撤下，手动标记未读时红点也会重新出现（最多同时保留 6 个最近完成的未读对话；重启监听器时可恢复最近 12 小时内且晚于首次启用标记的未读提醒，不会重播庆祝）。如果对话完成时你一直停留在同一个对话窗口未切走，Antigravity 不会持续刷新 `last_user_view_time`，切出再切回该对话（或发送下一条消息）即可消除红点。所有工作结束且全部已读后，桌边留一只 Clawd 待机。
 
-开启光环时，对话调用 `schedule` 进入 5 秒至 12 小时的定时等待，Clawd 头顶会亮起银灰色莫比乌斯环并闭眼打盹。收到新消息、定时触发、中断、出错或开始新工作都会让它提前醒来。[查看状态静态对照](docs/clawd-states.png)（本移植版仅在定时等待时显示银灰光环）。
+开启光环时，对话调用 `schedule` 进入 5 秒至 12 小时的定时等待，Clawd 头顶会亮起银灰色莫比乌斯环并闭眼打盹。收到新消息、定时触发、中断、出错或开始新工作都会让它提前醒来。[查看状态静态对照](docs/states.png)（本移植版仅在定时等待时显示银灰光环）。
 
 <details>
 <summary><b>小助手、消息和后台命令 · 9 种动作</b></summary>

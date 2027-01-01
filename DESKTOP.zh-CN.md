@@ -2,7 +2,7 @@
 
 [KaguraSayuki/busy-clawd-for-antigravity](https://github.com/KaguraSayuki/busy-clawd-for-antigravity) 是 [busy-clawd-for-codex](https://github.com/KaguraSayuki/busy-clawd-for-codex) 面向 macOS 版 **Antigravity Desktop**（`com.google.antigravity`）的移植版，像素造型与动作来自 [samyin999 的 Busy Clawd](vendor/busy-clawd/README.md)。Mac 浮窗默认使用 Clawd，终端与本地浏览器回退视图使用小云。
 
-![Clawd 的状态与光环对照](docs/clawd-states.png)
+![Clawd 的状态与光环对照](docs/states.png)
 
 > 注：左侧与中间为正常工作与思考状态；仅在调用 `schedule` 定时等待时，头顶显示银灰色莫比乌斯光环。
 

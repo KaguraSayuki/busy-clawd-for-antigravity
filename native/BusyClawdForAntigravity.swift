@@ -369,12 +369,14 @@ private final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandle
         status?.menu = makeMenu()
     }
 
-    private func hide() {
+    private func hide(clearCache: Bool = false) {
         if panel.isVisible { panel.orderOut(nil) }
-        if window != nil { epoch += 1 }
-        window = nil
-        probe = nil
-        measured = nil
+        if clearCache {
+            if window != nil { epoch += 1 }
+            window = nil
+            probe = nil
+            measured = nil
+        }
         if settings {
             settings = false
             panel.hasShadow = false
@@ -387,9 +389,16 @@ private final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandle
         let space = event.name == NSWorkspace.activeSpaceDidChangeNotification
         if space || event.name == NSWorkspace.screensDidSleepNotification ||
             event.name == NSWorkspace.sessionDidResignActiveNotification {
-            hide()
+            hide(clearCache: true)
             // Never carry the previous overlay into a Space transition.
             resumeAfter = now + 0.25
+        } else if event.name == NSWorkspace.didTerminateApplicationNotification {
+            let app = event.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            if app?.bundleIdentifier == targetID || (window != nil && app?.processIdentifier == window?.pid) {
+                hide(clearCache: true)
+            } else {
+                updateAnchor()
+            }
         } else {
             updateAnchor()
         }
@@ -515,7 +524,7 @@ private final class Host: NSObject, NSApplicationDelegate, WKScriptMessageHandle
         } else {
             // Give the first targeted probe time to complete before showing
             // an approximate frame in a different pane on a Space change.
-            if precise && trusted && measured == nil && now - searchStarted < 0.30 {
+            if precise && trusted && measured == nil && now - searchStarted < 0.60 {
                 if panel.isVisible { panel.orderOut(nil) }
                 setPlacement("hidden")
                 return

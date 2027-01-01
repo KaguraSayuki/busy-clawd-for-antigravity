@@ -1,4 +1,4 @@
-// Render docs/response.gif (880x230) with synthetic Antigravity composer activity.
+// Render docs/turn.gif (880x230) with synthetic Antigravity composer activity.
 import { readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import sharp from 'sharp'
@@ -53,8 +53,8 @@ export async function renderResponse() {
         movie.push(b)
       }
     }
-    await gif('response', movie, 880, 230, 100)
-    console.log('Rendered docs/response.gif')
+    await gif('turn', movie, 880, 230, 100)
+    console.log('Rendered docs/turn.gif')
   } finally {
     Math.random = origRandom
   }

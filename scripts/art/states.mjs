@@ -1,4 +1,4 @@
-// Render docs/clawd-states.png (1200x344): 执行中 / 思考中 (no halo) / 定时打盹 (gray halo).
+// Render docs/states.png (1200x344): 执行中 / 思考中 (no halo) / 定时打盹 (gray halo).
 import { pathToFileURL } from 'node:url'
 import sharp from 'sharp'
 import { Engine, idle } from '../../src/engine.ts'
@@ -84,8 +84,8 @@ export async function renderStates() {
     blit(canvas, width, parts, scale, dx, dy)
   }
 
-  await sharp(canvas, { raw: { width, height, channels: 4 } }).png().toFile('docs/clawd-states.png')
-  console.log('Rendered docs/clawd-states.png')
+  await sharp(canvas, { raw: { width, height, channels: 4 } }).png().toFile('docs/states.png')
+  console.log('Rendered docs/states.png')
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
