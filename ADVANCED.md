@@ -52,20 +52,22 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 | Transcript Event / Tool | Pose (`act`) | Notes |
 | --- | --- | --- |
 | `USER_INPUT` | `ponder` | Starts a new turn; clears prior unread dot and active sleep |
-| `run_command`, `call_mcp_tool`, `manage_task`, unknown tools | `command` | Holds 1.8 s after `GENERIC` before decaying to `think` |
+| `run_command`, `call_mcp_tool`, `manage_task`, unknown tools | `command` + reactions | Holds 1.8 s after `GENERIC` before decaying to `think`; nonzero exit triggers `oops`, repeat failure triggers `shield` (Esc keycap), same-turn retry success triggers `fixed` |
 | `read_file`, `view_file`, `list_dir`, `grep_search`, `find_by_name`, `read_url_content`, `read_*` / `view_*` / `list_*` / `get_*` / `find_*` / `grep_*` / `search_*` | `read` | Reading / searching pose |
-| `edit_file`, `write_file`, `replace_file_content`, `multi_replace_file_content`, `write_to_file` | `code` | Highest priority when batched with other tools |
+| `edit_file`, `write_file`, `replace_file_content`, `multi_replace_file_content`, `write_to_file` | `code` | Highest priority when batched with other tools; emits `artifact` reaction when `ArtifactMetadata` is present |
 | `search_web`, tools matching `/browser/i` | `web` | Web search / browsing pose |
-| `invoke_subagent`, `send_message`, `manage_subagents`, `define_subagent`, `run_workflow`, `swarm` | `team` | `send_message` with a UUID `Recipient` triggers paper plane / screen call |
+| `invoke_subagent`, `send_message`, `manage_subagents`, `define_subagent`, `run_workflow`, `swarm` | `team` | `send_message` with a UUID `Recipient` triggers paper plane / screen call; `image-generator` emits `easel`; `browser` or `BROWSER_HOST_FACTS` emits `shutter` |
 | `ask_question` | `ponder` / `think` | Sets `question: true` to lift the overlay above inline question cards |
-| `update_focus`, `update_steps`, `exit_plan_mode` | *(unchanged)* | Bookkeeping tools do not change the active pose |
-| `schedule` (`DurationSeconds` 5 s – 12 h) | `sleep` | Enables the gray Möbius halo (`persistent: true` while timer is active); woken by `USER_INPUT`, `SYSTEM_MESSAGE`, cancel, error, or new work |
-| `PLANNER_RESPONSE` (`DONE`, no `tool_calls`) | `done` | Celebrates ~4.4 s, then transitions to `idle` or keeps an `unread` dot until `last_user_view_time >= doneAt` (and `marked_as_unread` is not `true`) |
-| `GENERIC` (`status: "RUNNING"`) | `shell: "running"` | Opens the miniature terminal until the turn ends or 30 min elapse |
-| `GENERIC` (`status: "ERROR"` or nonzero `exit_code`) | `shell: "failed"` | Briefly displays a red cross (~5.5 s) on command failure |
+| `exit_plan_mode` | `blueprint` reaction | Unrolls an architectural blueprint on a drafting desk, stamps approval, and rolls it up |
+| `enter_plan_mode`, `[plan review]`, `[plan review due]` | `review` reaction | Inspects blueprint nodes with a magnifying glass and highlights revisions |
+| `update_steps` (when `done` count rises, `steps.length >= 2`) | `checklist` reaction | Ticks off items on a clipboard with a green progress bar (4 s debounce, immediate when all done) |
+| `update_focus` | *(unchanged)* | Bookkeeping tool does not change the active pose |
+| `schedule` (`DurationSeconds` 5 s – 12 h) | `sleep` | Enables the flat gray Möbius halo (`#a5a5a5`, `persistent: true` while timer is active); woken by `USER_INPUT`, `SYSTEM_MESSAGE`, cancel, error, or new work |
+| `PLANNER_RESPONSE` (`DONE`, no `tool_calls`) | `done` | Celebrates ~4.4 s, then transitions to `idle` or keeps an `unread` dot until `last_user_view_time >= doneAt` (or `archived: true`, and `marked_as_unread` is not `true`) |
+| Background `run_command` (`task-N`) + `SYSTEM_MESSAGE` exit code | `shell: "running"` / `"completed"` / `"failed"` | Tracks per-task completion: green check when all succeed, red cross + mini `oops`/`shield`/`fixed` on failure or retry success |
 | Child brain dir (step 0 `SYSTEM_MESSAGE` with `sender=<parent-uuid>`) | Helper desk / nested mini | Up to 5 seated helpers (overflow shown as screen bars); leaves after ~2 min silence (30 min with open calls) |
 | Active parent receiving `SYSTEM_MESSAGE` (`sender=<child-uuid>`) | Incoming letter | Envelope animation from screen |
-| `CHECKPOINT` | `compact` | Context compaction animation (~3 s) |
+| `CHECKPOINT` | `compact` + `summary` | Bookbinding press folds pages and stamps a green-check booklet (~4 s) |
 | `PLANNER_RESPONSE` (`CANCELED`) | `pause` | Main pauses (~15 s); subagent closes laptop (`cut: "stopped"`) |
 | `ERROR_MESSAGE` (`RESOURCE_EXHAUSTED`, `quota`, `rate limit`, `429`) | `spent` | Usage-limit scene (`slump` / `nightcap` / optional `bar`) |
 | `ERROR_MESSAGE` (`attempt N`, `503`, `No capacity`, `Unavailable`, `tls`, `timeout`) | `stuck` | Retry signal (~15 s); conversation stays active |
@@ -74,8 +76,8 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 ## Data Scope & Privacy
 
 - Raw `transcript.jsonl` files contain prompts, source code, and command output. All parsing runs locally inside the Node worker.
-- Only structural fields (`type`, `status`, `created_at`, `step_index`, `tool_calls[].name`, `exit_code`) and narrow regexes (`sender=<uuid>`, `"conversationId"`, error classification) are inspected. No prompt text, file paths, tool output, or conversation UUIDs cross the socket to the WebKit renderer.
-- Read receipts are read-only from `~/.gemini/antigravity/annotations/<uuid>.pbtxt` (sibling of `brain/`, capped at 64 KiB, cached by `mtime`/`size`, at most once every 700 ms per conversation). Only `last_user_view_time` and `marked_as_unread` are extracted via regex; conversation titles and other fields are ignored and never forwarded.
+- Only structural fields (`type`, `status`, `created_at`, `step_index`, `tool_calls[].name`, `exit_code`, presence of `ArtifactMetadata`, `update_steps` done count, `invoke_subagent.TypeName`) and narrow regexes (`sender=<uuid>`, `"conversationId"`, background `task-N` exit codes, error classification) are inspected. Command retries are matched using in-memory SHA-256 digests only. No prompt text, command arguments, file paths, tool output, or conversation UUIDs cross the socket to the WebKit renderer.
+- Read receipts are read-only from `~/.gemini/antigravity/annotations/<uuid>.pbtxt` (sibling of `brain/`, capped at 64 KiB, cached by `mtime`/`size`, at most once every 700 ms per conversation). Only `last_user_view_time`, `marked_as_unread`, and `archived` are extracted via regex; conversation titles and other fields are ignored and never forwarded.
 - Runtime state under `~/.gemini/antigravity/plugin_data/busy-clawd-for-antigravity/` (or `PLUGIN_DATA`):
   - `crew.pid` — current worker PID
   - `crew.json` — anonymous status counters (`pid`, `display`, `act`, `agents`, `drawn`, `mains`, `halos`, `sleeping`, `unread`, `placement`)
@@ -103,10 +105,10 @@ node dist/cli.mjs preview
 
 ## Architecture
 
-- `src/events.ts`, `src/receipts.ts` — Antigravity transcript scanner, state machine, subagent/nested helper linking, sleep recovery, and `annotations/*.pbtxt` read-receipt parser for parallel/unread desks.
+- `src/events.ts`, `src/receipts.ts`, `src/command-results.ts` — Antigravity transcript scanner, state machine, background `task-N` tracking, in-memory SHA-256 command retry matching, subagent/nested helper linking, sleep recovery, and `annotations/*.pbtxt` read/archive receipt parser.
 - `src/plugin.ts` — Single-instance worker, lockfile management, Unix socket bridge, and browser fallback launcher.
 - `src/cli.ts` — Standalone CLI entry (`desktop`, `terminal`, `preview`).
-- `src/web.ts`, `src/engine.ts`, `src/stage.ts`, `src/halo.ts`, `src/zh.ts`, `src/art/*` — Pixel-art engine, composer multi-desk layout, wardrobe, crews, schedule, and Chinese localization.
+- `src/web.ts`, `src/engine.ts`, `src/stage.ts`, `src/desktop-art.ts`, `src/reactions.ts`, `src/command-art.ts`, `src/press-art.ts`, `src/agy-art.ts`, `src/halo.ts`, `src/zh.ts`, `src/art/*` — Pixel-art engine, reaction animations (command, press compaction, and 6 Antigravity-exclusive scenes), composer multi-desk layout, wardrobe, crews, schedule, and Chinese localization.
 - `native/BusyClawdForAntigravity.swift`, `native/Composer.swift`, `native/Info.plist` — macOS floating overlay and Accessibility composer probe.
 - `plugins/busy-clawd-for-antigravity/` — Self-contained Antigravity plugin (`plugin.json`, `hooks.json`, `scripts/start.sh`, `skills/`, `assets/`, `runtime/`).
 - `vendor/busy-clawd/` — Upstream Clawd pixel-art renderer and license.
@@ -136,7 +138,7 @@ Run the native macOS WebKit & `Composer` geometry smoke test (headless, touches 
   dist/index.html --smoke-test
 ```
 
-Regenerate the documentation cover, social preview, composer demo, wardrobe screenshot, and state comparison (`docs/cover.gif`, `docs/social-card.png`, `docs/turn.gif`, `docs/settings.png`, `docs/states.png`; requires Google Chrome installed for Playwright):
+Regenerate the documentation cover, social preview, composer demo, wardrobe screenshot, state comparison, and v0.2.0 action GIFs (`docs/cover.gif`, `docs/social-card.png`, `docs/turn.gif`, `docs/settings.png`, `docs/halo-states.png`, `docs/press-compact.gif`, `docs/actions/*.gif`; requires Google Chrome installed for Playwright):
 
 ```sh
 npm run build

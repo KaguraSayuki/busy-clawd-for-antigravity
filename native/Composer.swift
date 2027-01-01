@@ -13,7 +13,8 @@ struct Composer: Equatable {
     var centerGap: CGFloat? = nil
     var edge: CGRect { card ?? box }
 
-    static func estimate(in window: CGRect, sidePanel: Bool, question: Bool, stacked: Bool = false) -> Composer {
+    static func estimate(in window: CGRect, sidePanel: Bool, question: Bool, stacked: Bool = false,
+                         acquiring: Bool = false) -> Composer {
         let left: CGFloat = window.width > 920 ? 260 : 0
         let right: CGFloat = sidePanel && window.width > 900 ? (window.width - left) / 2 + 24 : 0
         let column = window.width - left - right
@@ -21,11 +22,23 @@ struct Composer: Equatable {
         let x = window.minX + left + (column - width) / 2
         // 44pt single-line control, 16pt bottom inset. The inline question
         // card has its own upper edge, 8pt above the composer at its bottom.
-        let height: CGFloat = (stacked || sidePanel) && !question ? 98 : 44
+        let height: CGFloat = (acquiring || stacked || sidePanel) && !question ? 98 : 44
         let box = CGRect(x: x, y: window.maxY - 16 - height, width: width, height: height)
         let card = question && window.height > 310
             ? CGRect(x: x, y: box.minY - 161, width: width, height: 153) : nil
         return Composer(box: box, card: card)
+    }
+
+    // A Space change can expose the 44 pt footer before the editor returns.
+    // Accept a taller row only from an editor in this column with the same
+    // bottom edge. A text field in the transcript or preview is not evidence.
+    static func rowAboveFooter(_ row: CGRect, evidence: [Control], in window: CGRect) -> CGRect? {
+        guard row.height <= 50, let field = editor(evidence, in: window),
+              field.maxY <= row.minY + 8, field.minX >= row.minX - 2, field.maxX <= row.maxX + 2,
+              let box = input(evidence, in: window, previous: row), box.height >= 74,
+              abs(box.minX - row.minX) <= 6, abs(box.maxX - row.maxX) <= 6,
+              abs(box.maxY - row.maxY) <= 3 else { return nil }
+        return box
     }
 
     // The editor is only one row of the composer. While typing, its hit target
@@ -54,13 +67,27 @@ struct Composer: Equatable {
     // 122 pt of image and 8 pt of spacing. Use the offset to the actual
     // editor, never the height of the outer container by itself.
     private static let previewStride: CGFloat = 130
+    // The column can also have a second wrapper with 16 pt of padding
+    // on each side. It shares the status wrapper's top and bottom edges.
+    private static func padded(_ child: CGRect, in outer: CGRect) -> Bool {
+        let left = child.minX - outer.minX, right = outer.maxX - child.maxX
+        return abs(left - 16) <= 2 && abs(right - 16) <= 2 && abs(left - right) <= 2
+    }
+
     static func isInnerBox(_ child: CGRect, of outer: CGRect, question: Bool = false) -> Bool {
         let header = child.minY - outer.minY
         // A 32 pt queue can have a separate 4–8 pt gutter. A question
         // host also wraps the input, but its card is measured separately.
         return child.height >= 42 && abs(child.maxY - outer.maxY) <= 2
-            && abs(child.minX - outer.minX) <= 3 && abs(child.maxX - outer.maxX) <= 3
+            && ((abs(child.minX - outer.minX) <= 3 && abs(child.maxX - outer.maxX) <= 3)
+                || padded(child, in: outer))
             && ((statusRow - 2...statusRow + 8).contains(header) || (question && header >= 54))
+    }
+
+    static func isContentLayer(_ child: CGRect, of outer: CGRect, question: Bool = false) -> Bool {
+        isInnerBox(child, of: outer, question: question)
+            || (child.height >= 42 && abs(child.minY - outer.minY) <= 2
+                && abs(child.maxY - outer.maxY) <= 2 && padded(child, in: outer))
     }
 
     static func containerIndex(_ nodes: [Control], in w: CGRect, previous: CGRect?,
@@ -83,11 +110,12 @@ struct Composer: Equatable {
                     && (10...48).contains(r.maxY - b.midY)
                     && (8...76).contains(min(b.midX - r.minX, r.maxX - b.midX))
             }
-            guard containsEditor || (aligned && (hasEndButton || sameColumn)) else { continue }
+            let insidePrevious = previous.map { isContentLayer(r, of: $0) } ?? false
+            guard containsEditor || (aligned && (hasEndButton || sameColumn || insidePrevious)) else { continue }
             // A thumbnail is part of the input. A spare row above an already
             // complete, bottom-aligned input is not. Never cache that wrapper.
             if nodes.prefix(index).contains(where: { child in
-                child.isContainer && isInnerBox(child.rect, of: r, question: question)
+                child.isContainer && isContentLayer(child.rect, of: r, question: question)
                     && (text.map { child.rect.insetBy(dx: -2, dy: -2).contains($0) } ?? true)
             }) { continue }
             var score = max(0, abs(w.maxY - r.maxY - 19) - 3) * 6 + max(0, 44 - r.height) * 2
@@ -325,7 +353,50 @@ struct Control {
     var isContainer: Bool { ["AXGroup", "AXForm", "AXScrollArea", "AXSection", "AXLayoutArea"].contains(role) }
 }
 
+// Regression from a Retina window with the summary pane open. A stale
+// 768 pt AX column used to win on every read, putting the baseline at
+// pixel 1662 instead of 1726 and probing above the timer.
+private func verifyPaddedComposer() {
+    let w = CGRect(x: 0, y: 0, width: 1645, height: 977)
+    let field = Control(role: "AXTextArea", rect: CGRect(x: 447, y: 877, width: 712, height: 40))
+    let button = Control(role: "AXButton", rect: CGRect(x: 1135, y: 925, width: 28, height: 28))
+    let timer = Control(role: "AXGroup", rect: CGRect(x: 720.5, y: 821, width: 164.5, height: 34))
+    for extra: CGFloat in [0, 22, 130, 152] {
+        let row = Control(role: "AXGroup", rect: CGRect(x: 435, y: 863 - extra, width: 736, height: 98 + extra))
+        let bar = Control(role: "AXGroup", rect: CGRect(x: 435, y: 831 - extra, width: 736, height: 32))
+        let host = Control(role: "AXGroup", rect: row.rect.union(bar.rect))
+        let wide = Control(role: "AXGroup", rect: host.rect.insetBy(dx: -16, dy: 0))
+        precondition(Composer.isContentLayer(host.rect, of: wide.rect))
+        precondition(Composer.isContentLayer(row.rect, of: host.rect))
+        precondition(!Composer.isContentLayer(bar.rect, of: host.rect))
+        precondition(!Composer.isContentLayer(row.rect.offsetBy(dx: -10, dy: 0), of: wide.rect))
+        precondition(Composer.visibleBox(wide.rect, evidence: [row]) == row.rect)
+        for path in [[field, row, host, wide], [button, row, wide], [row, host, wide]] {
+            precondition(Composer.input(path, in: w, previous: wide.rect) == row.rect)
+        }
+        precondition(Composer.input([field, row, host, wide], in: w) == row.rect)
+        let form = Composer(box: row.rect).withOverlays([bar, host, wide], in: w, linked: true)
+        for zoom: CGFloat in [1, 1.5, 2, 3, 4] {
+            let layout = form.layout(window: w, top: w.height, zoom: zoom)!
+            precondition(2 * (w.height - layout.frame.minY) == 1726 - 2 * extra)
+        }
+        if extra == 0 {
+            precondition(timer.rect.contains(form.centerProbe))
+            precondition(form.protectedWidth([timer, bar, host, wide], wrapped: true) == 181)
+            let action = Control(role: "AXButton", rect: CGRect(x: 1137, y: 835, width: 24, height: 24))
+            let queue = form.withOverlays([action, bar, host, wide], in: w, linked: true)
+            precondition(queue.trailingControl == bar.rect)
+            precondition(queue.layout(window: w, top: w.height, zoom: 1.5)?.frame.minY == 146)
+            // A real 130 pt editor can also sit inside padded margins.
+            let multi = Control(role: "AXTextArea", rect: CGRect(x: 447, y: 846, width: 712, height: 62))
+            precondition(Composer.input([multi, host, wide], in: w, previous: wide.rect) == host.rect)
+            precondition(Composer.visibleBox(host.rect, evidence: [multi], previous: row.rect) == host.rect)
+        }
+    }
+}
+
 func verifyGeometry() {
+    verifyPaddedComposer()
     let w = CGRect(x: 0, y: 0, width: 2056, height: 1290)
     let one = Composer.estimate(in: w, sidePanel: false, question: false)
     let two = Composer.estimate(in: w, sidePanel: true, question: false)
@@ -337,6 +408,18 @@ func verifyGeometry() {
     let expanded = Control(role: "AXTextArea", rect: CGRect(x: 341, y: 1191, width: 710, height: 40))
     precondition(Composer.input([inline, Control(role: "AXGroup", rect: one.box)], in: w) == one.box)
     precondition(Composer.input([expanded, Control(role: "AXGroup", rect: two.box)], in: w) == two.box)
+    // Full-screen, 2056 x 1290. The chat returns a toolbar before its editor.
+    let stacked = Composer.estimate(in: w, sidePanel: false, question: false, stacked: true)
+    let returning = Composer.estimate(in: w, sidePanel: false, question: false, stacked: false, acquiring: true)
+    precondition(returning == stacked)
+    precondition(Composer.estimate(in: w, sidePanel: false, question: true, acquiring: true) == ask)
+    precondition(stacked.box.minY == 1176 && one.box.minY - stacked.box.minY == 54)
+    let field = Control(role: "AXTextArea", rect: CGRect(x: 802, y: 1191, width: 712, height: 32))
+    precondition(Composer.rowAboveFooter(one.box, evidence: [field], in: w) == stacked.box)
+    precondition(Composer.rowAboveFooter(one.box, evidence: [field, Control(role: "AXGroup", rect: stacked.box)], in: w) == stacked.box)
+    precondition(Composer.rowAboveFooter(one.box, evidence: [inline], in: w) == nil)
+    precondition(Composer.rowAboveFooter(one.box, evidence: [expanded], in: w) == nil)
+    precondition(Composer.rowAboveFooter(one.box, evidence: [], in: w) == nil)
     let search = Control(role: "AXTextField", rect: CGRect(x: 1308, y: 345, width: 580, height: 50))
     precondition(Composer.input([search], in: w) == nil)
     let card = one.withOverlays([Control(role: "AXGroup", rect: ask.edge)], in: w, question: true)
@@ -648,6 +731,27 @@ final class ComposerProbe {
         return nil
     }
 
+    // A cached AX element only gives us its ancestors. On a relayout the
+    // element can become the padded parent instead of the input. Look at
+    // just the first few direct children, never the transcript or AX values.
+    private func contentChild(of owner: AXUIElement, frame: CGRect, in window: CGRect) -> Hit? {
+        guard inBudget else { return nil }
+        var raw: CFArray?
+        guard AXUIElementCopyAttributeValues(owner, kAXChildrenAttribute as CFString, 0, 4, &raw) == .success,
+              let children = raw as? [AnyObject] else { return nil }
+        for child in children {
+            guard inBudget, let element = asElement(child),
+                  let hit = chain(from: element, limit: 1).first else { continue }
+            // A direct editor at the top confirms the real input, including
+            // a multiline field that happens to be as tall as a wrapper.
+            let control = hit.control
+            if control.isEditor && (0...24).contains(control.rect.minY - frame.minY) { return nil }
+            if control.isContainer && Composer.validBox(control.rect, in: window)
+                && Composer.isContentLayer(control.rect, of: frame) { return hit }
+        }
+        return nil
+    }
+
     func measure(window w: CGRect, previous: CGRect?, split: Bool, question: Bool = false) -> Composer? {
         until = ProcessInfo.processInfo.systemUptime + 0.14
         let cached = container
@@ -725,6 +829,46 @@ final class ComposerProbe {
         func sample(_ p: CGPoint, limit: Int = 9) -> [Hit] {
             guard inBudget, w.contains(p) else { return [] }
             return chain(from: hit(p), limit: limit)
+        }
+        // The inner control wins even when a stale previous width would
+        // otherwise keep selecting the 768 pt parent. At most two steps:
+        // padded column -> status wrapper -> visible input. If this is
+        // already the visible child, the hot path needs no extra AX calls.
+        if let raw = body, raw.height >= 74, !bodyPath.contains(where: {
+            let control = $0.control
+            return (control.isContainer && Composer.isInnerBox(raw, of: control.rect))
+                || (control.isEditor && (0...24).contains(control.rect.minY - raw.minY))
+        }) {
+            for _ in 0..<2 {
+                guard let owner = container, let frame = body,
+                      let child = contentChild(of: owner, frame: frame, in: w) else { break }
+                bodyPath.insert(child, at: 0)
+                container = child.element
+                body = child.control.rect
+                if Composer.isInnerBox(child.control.rect, of: frame) { break }
+            }
+        }
+        // A plausible cached toolbar can stay alive after a Space switch.
+        // Re-hit the text row even when the toolbar still passes validBox.
+        if !question, let row = body ?? fallback, row.height <= 50 {
+            let path = sample(CGPoint(x: row.midX - 30, y: row.maxY - 74))
+            let nodes = path.map(\.control)
+            if let expanded = Composer.rowAboveFooter(row, evidence: nodes, in: w) {
+                container = nil
+                inspect(path)
+                body = expanded
+                bodyPath = path
+            } else if previous?.height != row.height {
+                // Do not lock onto a bare footer returned mid-transition.
+                // A genuine inline composer has its editor inside that row.
+                let inline = bodyPath + sample(CGPoint(x: row.midX - 30, y: row.midY))
+                guard let field = Composer.editor(inline.map(\.control), in: w),
+                      row.insetBy(dx: -2, dy: -2).contains(field) else {
+                    container = nil
+                    editor = nil
+                    return nil
+                }
+            }
         }
         // Preserve the original evidence: hit testing can change between the
         // first lookup and a later sample, particularly while composing text.

@@ -12,6 +12,42 @@ import { closeSync as closeSync2, constants as constants2, fstatSync as fstatSyn
 import { homedir } from "node:os";
 import { join as join2, resolve } from "node:path";
 
+// src/command-results.ts
+import { createHash } from "node:crypto";
+function fingerprint(command) {
+  if (typeof command !== "string" || !command.trim()) return void 0;
+  return createHash("sha256").update(command.trim()).digest("hex");
+}
+var CommandResults = class {
+  misses = /* @__PURE__ */ new Set();
+  lastFailure = -Infinity;
+  batch;
+  finish(item, result, at, mini, last) {
+    const key = result === "failed" || result === "completed" && this.misses.size ? fingerprint(item.command) : void 0;
+    let kind;
+    if (result === "failed") {
+      kind = at - this.lastFailure <= 3e4 || key && this.misses.has(key) ? "shield" : "oops";
+      this.lastFailure = at;
+      if (key) {
+        if (this.misses.size === 16) this.misses.delete(this.misses.values().next().value);
+        this.misses.add(key);
+      }
+    } else if (result === "completed") {
+      this.lastFailure = -Infinity;
+      if (key && this.misses.delete(key)) kind = "fixed";
+    }
+    if (!mini) return kind;
+    if (result === "failed" || !this.batch) this.batch = kind;
+    if (!last) return;
+    const batch = this.batch;
+    this.resetBatch();
+    return batch;
+  }
+  resetBatch() {
+    this.batch = void 0;
+  }
+};
+
 // src/receipts.ts
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -20,6 +56,7 @@ var CACHE_TTL = 700;
 var MAX_CACHE = 256;
 var VIEW_TIME_RE = /last_user_view_time:\s*\{\s*seconds:\s*(\d+)(?:\s+nanos:\s*(\d+))?\s*\}/;
 var MARKED_UNREAD_RE = /marked_as_unread:\s*(true|false)/;
+var ARCHIVED_RE = /\barchived:\s*(true|false)\b/;
 function receiptReader() {
   const cache = /* @__PURE__ */ new Map();
   return (brainRoot, id, now) => {
@@ -45,16 +82,21 @@ function receiptReader() {
         const buf = Buffer.allocUnsafe(stat.size);
         const n = readSync(fd, buf, 0, stat.size, 0);
         const text = buf.toString("utf8", 0, n);
-        const viewMatch = VIEW_TIME_RE.exec(text);
-        const unreadMatch = MARKED_UNREAD_RE.exec(text);
-        if (viewMatch || unreadMatch) {
-          const seconds = viewMatch ? Number(viewMatch[1]) : 0;
-          const nanos = viewMatch?.[2] ? Number(viewMatch[2]) : 0;
-          const viewMs = Number.isFinite(seconds) && Number.isFinite(nanos) ? seconds * 1e3 + Math.floor(nanos / 1e6) : 0;
-          receipt = {
-            viewMs,
-            markedUnread: unreadMatch?.[1] === "true"
-          };
+        const archivedMatch = ARCHIVED_RE.exec(text);
+        if (archivedMatch?.[1] === "true") {
+          receipt = { viewMs: Infinity, markedUnread: false };
+        } else {
+          const viewMatch = VIEW_TIME_RE.exec(text);
+          const unreadMatch = MARKED_UNREAD_RE.exec(text);
+          if (viewMatch || unreadMatch) {
+            const seconds = viewMatch ? Number(viewMatch[1]) : 0;
+            const nanos = viewMatch?.[2] ? Number(viewMatch[2]) : 0;
+            const viewMs = Number.isFinite(seconds) && Number.isFinite(nanos) ? seconds * 1e3 + Math.floor(nanos / 1e6) : 0;
+            receipt = {
+              viewMs,
+              markedUnread: unreadMatch?.[1] === "true"
+            };
+          }
         }
       }
     } catch {
@@ -106,6 +148,10 @@ var SHELL_RESULT_MS = 5500;
 var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 var SENDER_UUID_RE = /\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
 var SUBAGENT_ID_RE = /"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i;
+var BG_TASK_ID_RE = /Tool is running as a background task with task id:\s*([^\s\r\n]+)/;
+var BG_TASK_DONE_RE = /Task id "([^"]+)" finished with result:/;
+var BG_TASK_SENDER_RE = /\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/task-\d+)\b/i;
+var EXIT_CODE_RE = /Command exited with code (-?\d+)/;
 function brainRoots(home2) {
   const custom = home2 || process.env.ANTIGRAVITY_HOME;
   if (custom) return [join2(resolve(custom), "brain")];
@@ -145,6 +191,21 @@ function parseNum(value) {
   }
   return void 0;
 }
+function parseSteps(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed;
+      if (typeof parsed === "string") {
+        const inner = JSON.parse(parsed);
+        if (Array.isArray(inner)) return inner;
+      }
+    } catch {
+    }
+  }
+  return void 0;
+}
 var READ_TOOLS = /* @__PURE__ */ new Set([
   "read_file",
   "view_file",
@@ -170,7 +231,7 @@ var TEAM_TOOLS = /* @__PURE__ */ new Set([
   "run_workflow",
   "swarm"
 ]);
-var IGNORE_TOOLS = /* @__PURE__ */ new Set(["update_focus", "update_steps", "exit_plan_mode"]);
+var IGNORE_TOOLS = /* @__PURE__ */ new Set(["update_focus", "update_steps", "exit_plan_mode", "enter_plan_mode"]);
 function classifyTool(name) {
   if (IGNORE_TOOLS.has(name)) return "ignore";
   if (name === "ask_question") return "question";
@@ -201,7 +262,7 @@ function scheduleSleep(calls, stepId, at, now) {
   }
   return void 0;
 }
-function consume(t, record, now, nextMail) {
+function consume(t, record, now, nextMail, nextReaction) {
   const type = str(record.type);
   if (!type) return;
   const status2 = str(record.status);
@@ -257,6 +318,9 @@ function consume(t, record, now, nextMail) {
   const send = (way, target) => {
     if (now - time < 2500) t.mail = [...t.mail.slice(-3), { id: nextMail(), way, ...target && { target } }];
   };
+  const react = (kind, mini = false) => {
+    if (now - time < 2500) t.reactions = [...t.reactions.slice(-3), { id: nextReaction(), kind, mini }];
+  };
   switch (type) {
     case "USER_INPUT": {
       t.turn = time;
@@ -265,6 +329,10 @@ function consume(t, record, now, nextMail) {
       t.task = null;
       t.computer = (t.computer + 1) % 5;
       t.mail = [];
+      t.reactions = [];
+      t.commandResults = new CommandResults();
+      t.doneSteps = 0;
+      t.lastChecklistAt = 0;
       clearCalls();
       for (const [id, info] of t.agents) {
         if (info.active) t.agents.delete(id);
@@ -298,13 +366,38 @@ function consume(t, record, now, nextMail) {
               kind = "command";
             }
           }
-          const isCommand = name === "run_command" || kind === "command";
-          if (t.openCalls.length < 128) t.openCalls.push({ kind, isCommand });
-          if (name === "run_command") t.foreground = true;
+          const runCommand = name === "run_command";
+          const isCommand = runCommand || kind === "command";
+          const command = runCommand ? unquote(args.CommandLine).trim() || void 0 : void 0;
+          if (t.openCalls.length < 128) t.openCalls.push({ kind, isCommand, runCommand, command });
+          if (runCommand) t.foreground = true;
           if (kind === "question") t.question = "ask";
           if (name === "send_message") {
             const recipient = unquote(args.Recipient);
             if (UUID_RE.test(recipient)) send("out", recipient);
+          }
+          if (name === "exit_plan_mode") {
+            react("blueprint");
+          } else if (name === "enter_plan_mode") {
+            react("review");
+          } else if (name === "update_steps") {
+            const steps = parseSteps(args.steps);
+            if (steps && steps.length >= 2) {
+              const doneCount = steps.filter((s) => str(fields(s).status) === "done").length;
+              if (doneCount > t.doneSteps) {
+                t.doneSteps = doneCount;
+                if (time - t.lastChecklistAt >= 4e3 || doneCount === steps.length) {
+                  t.lastChecklistAt = time;
+                  react("checklist");
+                }
+              }
+            }
+          } else if ((name === "write_file" || name === "edit_file" || name === "write_to_file") && args.ArtifactMetadata !== void 0) {
+            react("artifact");
+          } else if (name === "invoke_subagent") {
+            const subType = unquote(args.TypeName).toLowerCase();
+            if (subType === "image-generator") react("easel");
+            else if (subType === "browser") react("shutter");
           }
           if (kind !== "ignore" && kind !== "question" && kind !== "sleep") {
             hasNonSleepWork = true;
@@ -341,14 +434,27 @@ function consume(t, record, now, nextMail) {
         const match = SUBAGENT_ID_RE.exec(content);
         if (match) agent(match[1], "started");
       }
-      if (status2 === "RUNNING") {
+      const bgMatch = BG_TASK_ID_RE.exec(content);
+      if (status2 === "RUNNING" || bgMatch) {
         if (!t.jobs) {
           t.jobs = /* @__PURE__ */ new Map();
           delete t.shell;
           delete t.shellUntil;
+          t.commandResults.resetBatch();
         }
-        const jobId = String(record.step_index ?? time);
-        if (t.jobs.size < 64 || t.jobs.has(jobId)) t.jobs.set(jobId, time);
+        const jobId = bgMatch ? bgMatch[1] : String(record.step_index ?? time);
+        if (t.jobs.size < 64 || t.jobs.has(jobId)) {
+          t.jobs.set(jobId, { since: time, command: popped?.command });
+        }
+      } else if (popped?.runCommand) {
+        const exitCode = parseNum(record.exit_code);
+        const result = status2 === "CANCELED" ? "stopped" : status2 === "ERROR" || exitCode !== void 0 && exitCode !== 0 ? "failed" : "completed";
+        if (result === "failed" && !t.jobs) {
+          t.shell = "failed";
+          t.shellUntil = time + SHELL_RESULT_MS;
+        }
+        const kind = t.commandResults.finish({ command: popped.command }, result, time, false, true);
+        if (kind) react(kind, false);
       } else {
         const exitCode = parseNum(record.exit_code);
         const failed = status2 === "ERROR" || exitCode !== void 0 && exitCode !== 0;
@@ -366,6 +472,33 @@ function consume(t, record, now, nextMail) {
     case "SYSTEM_MESSAGE": {
       delete t.sleep;
       const content = str(record.content);
+      if (content.includes("[plan review]") || content.includes("[plan review due]")) {
+        react("review");
+        if (!t.active) show("ponder");
+      }
+      if (content.includes("BROWSER_HOST_FACTS")) {
+        react("shutter");
+      }
+      const taskDone = BG_TASK_DONE_RE.exec(content) ?? BG_TASK_SENDER_RE.exec(content);
+      if (taskDone) {
+        const taskId = taskDone[1];
+        const job = t.jobs?.get(taskId);
+        if (job && t.jobs) {
+          t.jobs.delete(taskId);
+          t.activity = time;
+          const codeMatch = EXIT_CODE_RE.exec(content);
+          const result = codeMatch ? Number(codeMatch[1]) === 0 ? "completed" : "failed" : /timed out|killed|canceled|cancelled|abort/i.test(content) ? "stopped" : /failed|error/i.test(content) ? "failed" : "completed";
+          if (result === "failed" || !t.shell || t.shell === "completed") t.shell = result;
+          const last = t.jobs.size === 0;
+          const kind = t.commandResults.finish({ command: job.command }, result, time, true, last);
+          if (kind) react(kind, true);
+          if (last) {
+            delete t.jobs;
+            t.shellUntil = time + SHELL_RESULT_MS;
+          }
+        }
+        break;
+      }
       const match = SENDER_UUID_RE.exec(content);
       if (match) {
         if (t.active) {
@@ -394,7 +527,8 @@ function consume(t, record, now, nextMail) {
     }
     case "CHECKPOINT": {
       t.compacted = true;
-      show("compact", 3e3);
+      show("compact", 4e3);
+      react("summary");
       break;
     }
   }
@@ -481,7 +615,7 @@ function fresh(t, now, limit) {
   if (t.sleep) return now < t.sleep.until;
   return t.active && now - t.activity <= (pending(t, now) ? limit : HELPER_FRESH);
 }
-function update(path, id, root, previous, now, nextMail, limit) {
+function update(path, id, root, previous, now, nextMail, nextReaction, limit) {
   const info = lstatSync2(path, { throwIfNoEntry: false });
   if (!info?.isFile()) return;
   const old = now - info.mtimeMs > STALE;
@@ -531,7 +665,11 @@ function update(path, id, root, previous, now, nextMail, limit) {
         until: 0,
         openCalls: [],
         agents: /* @__PURE__ */ new Map(),
-        mail: []
+        mail: [],
+        reactions: [],
+        commandResults: new CommandResults(),
+        doneSteps: 0,
+        lastChecklistAt: 0
       };
     }
     t.mtime = mtime;
@@ -554,7 +692,7 @@ function update(path, id, root, previous, now, nextMail, limit) {
         }
         t.lastStep = step;
       }
-      consume(t, rec, now, nextMail);
+      consume(t, rec, now, nextMail, nextReaction);
       t.offset = offset + end + 1;
     }
     if (recover && !sleeping(t, now)) return;
@@ -610,6 +748,7 @@ function select(all, options, now, current, limit) {
       activity: 0,
       agents: /* @__PURE__ */ new Map(),
       mail: [],
+      reactions: [],
       active: true,
       act: "team",
       until: 0,
@@ -635,8 +774,9 @@ function watch(options, emit) {
   const seenWorking = /* @__PURE__ */ new Set();
   const recentFinishes = /* @__PURE__ */ new Map();
   let nextSeat = 0;
-  let born = 0, mail = 0, lastScan = 0, lastFinishScan = 0, previous = "", current = "";
+  let born = 0, mail = 0, reaction = 0, lastScan = 0, lastFinishScan = 0, previous = "", current = "";
   const nextMail = () => ++mail;
+  const nextReaction = () => ++reaction;
   const number = (key) => {
     if (!ids.has(key)) {
       if (ids.size >= 512) ids.delete(ids.keys().next().value ?? "");
@@ -688,14 +828,14 @@ function watch(options, emit) {
         continue;
       }
       try {
-        const t = update(path, meta.id, meta.root, tracks.get(path), now, nextMail, limit);
+        const t = update(path, meta.id, meta.root, tracks.get(path), now, nextMail, nextReaction, limit);
         if (!t) {
           tracks.delete(path);
           continue;
         }
         if (t.jobs) {
-          for (const [jobId, sinceJob] of t.jobs) {
-            if (now - sinceJob > limit) {
+          for (const [jobId, info] of t.jobs) {
+            if (now - info.since > limit) {
               t.jobs.delete(jobId);
               if (t.shell !== "failed") t.shell = "stopped";
             }
@@ -703,6 +843,7 @@ function watch(options, emit) {
           if (!t.jobs.size) {
             delete t.jobs;
             delete t.shell;
+            t.commandResults.resetBatch();
           }
         }
         if (t.shellUntil && now >= t.shellUntil) {
@@ -727,7 +868,10 @@ function watch(options, emit) {
         root.until = now;
         act = "idle";
       }
-      if (!previous) root.mail = [];
+      if (!previous) {
+        root.mail = [];
+        root.reactions = [];
+      }
       const helpers = [];
       const tiny = [];
       const cut = [];
@@ -755,6 +899,7 @@ function watch(options, emit) {
         cut,
         tiny,
         mail: notes,
+        ...root.reactions.length && { reactions: root.reactions },
         isCompacted: root.compacted,
         shell: root.jobs ? "running" : root.shell,
         spent: act === "spent" ? root.spent : void 0,

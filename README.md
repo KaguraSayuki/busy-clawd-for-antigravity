@@ -33,9 +33,36 @@
 <td align="center"><img src="docs/actions/think.gif" alt="继续思考" width="100%"><br><b>继续思考</b><br>留在电脑前，结合刚才的结果继续想。</td>
 </tr>
 <tr>
-<td align="center"><img src="docs/compact.gif" alt="压缩上下文" width="100%"><br><b>压缩上下文</b><br>跳到电脑上把内容压扁，腾出对话空间。</td>
+<td align="center"><img src="docs/press-compact.gif" alt="压缩上下文" width="100%"><br><b>压缩上下文</b><br>拉下压杆，把长纸带折成摘要，完成时打勾。</td>
 <td align="center"><img src="docs/done.gif" alt="本轮结束" width="100%"><br><b>本轮结束</b><br>跳起来庆祝。具体结果请看回复。</td>
 <td align="center"></td>
+</tr>
+</table>
+
+### 一条命令没跑通时
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="docs/actions/oops.gif" alt="命令失败" width="100%"><br><b>命令失败</b><br>红叉从屏幕旋转飞出，砸扁小螃蟹，再弹到键盘上。</td>
+<td align="center" width="33%"><img src="docs/actions/shield.gif" alt="又失败了" width="100%"><br><b>又失败了</b><br>这次它举起 Esc 键，把红叉弹回屏幕。</td>
+<td align="center" width="33%"><img src="docs/actions/fixed.gif" alt="重试成功" width="100%"><br><b>重试成功</b><br>屏幕亮起绿勾，Clawd 跳起来撒彩纸。</td>
+</tr>
+</table>
+
+前台命令和后台小终端都能触发这组动作。连续失败或同一条命令再次失败时，Clawd 会举起 Esc；同一轮内重试相同命令并通过时撒彩纸庆祝。命令内容只在内存里做哈希比对，绝不传给浮窗或写入磁盘。
+
+### Antigravity 专属动作 · 6 种
+
+<table>
+<tr>
+<td align="center" width="33%"><img src="docs/actions/blueprint.gif" alt="出规划蓝图" width="100%"><br><b>出规划蓝图</b><br>退出 Plan Mode（<code>exit_plan_mode</code>）交出方案时，展开蓝图盖下绿勾并卷起归档。</td>
+<td align="center" width="33%"><img src="docs/actions/review.gif" alt="规划复审" width="100%"><br><b>规划复审</b><br>回到 Plan Mode（<code>enter_plan_mode</code>）或触发 <code>[plan review]</code> 时，拿起放大镜复核方案。</td>
+<td align="center" width="33%"><img src="docs/actions/checklist.gif" alt="推进清单打勾" width="100%"><br><b>推进清单打勾</b><br>调用 <code>update_steps</code> 推进已完成步骤时，在剪贴板上打勾并拉长进度条。</td>
+</tr>
+<tr>
+<td align="center"><img src="docs/actions/artifact.gif" alt="生成报告工件" width="100%"><br><b>生成报告工件</b><br>写入带 <code>ArtifactMetadata</code> 的报告或计划工件时，翻开带图表的精装卡片。</td>
+<td align="center"><img src="docs/actions/easel.gif" alt="AI 画板作画" width="100%"><br><b>AI 画板作画</b><br>调用 <code>image-generator</code> 子代理生图时，支起画架挥笔绘出风景画。</td>
+<td align="center"><img src="docs/actions/shutter.gif" alt="浏览器取景快门" width="100%"><br><b>浏览器取景快门</b><br>调用 <code>browser</code> 子代理或收到页面截图回执时，闪灯快门并滑出拍立得验证卡。</td>
 </tr>
 </table>
 
@@ -44,8 +71,8 @@
 <table>
 <tr>
 <td align="center" width="33%"><img src="docs/actions/parallel.gif" alt="并行对话" width="100%"><br><b>并行对话</b><br>每个正在工作的本地对话各有一只主角。</td>
-<td align="center" width="33%"><img src="docs/actions/timer.gif" alt="定时打盹" width="100%"><br><b>定时打盹</b><br>调用 <code>schedule</code> 等待时戴银灰光环，飘出 Z，到点就醒。</td>
-<td align="center" width="33%"><img src="docs/actions/unread.gif" alt="有未读回复" width="100%"><br><b>有未读回复</b><br>切去读完对应对话后，红点随已读时间自动消失。</td>
+<td align="center" width="33%"><img src="docs/actions/nap-timer.gif" alt="定时打盹" width="100%"><br><b>定时打盹</b><br>调用 <code>schedule</code> 等待时戴扁平银灰光环，飘出 Z，到点就醒。</td>
+<td align="center" width="33%"><img src="docs/actions/unread.gif" alt="有未读回复" width="100%"><br><b>有未读回复</b><br>切去读完或归档对应对话后，红点随已读时间自动消失。</td>
 </tr>
 <tr>
 <td align="center"><img src="docs/idle.gif" alt="空闲待机" width="100%"><br><b>空闲待机</b><br>暂时没活儿，偶尔会有蝴蝶来访。</td>
@@ -54,9 +81,9 @@
 </tr>
 </table>
 
-在 Mac 浮窗里，本轮结束时，Clawd 会先庆祝约 4.4 秒，并留下未读红点。监听器只读查询本机 Antigravity 的已读时间（`annotations/<uuid>.pbtxt` 中的 `last_user_view_time` 与 `marked_as_unread`）：切去读完对应对话后红点自动撤下，手动标记未读时红点也会重新出现（最多同时保留 6 个最近完成的未读对话；重启监听器时可恢复最近 12 小时内且晚于首次启用标记的未读提醒，不会重播庆祝）。如果对话完成时你一直停留在同一个对话窗口未切走，Antigravity 不会持续刷新 `last_user_view_time`，切出再切回该对话（或发送下一条消息）即可消除红点。所有工作结束且全部已读后，桌边留一只 Clawd 待机。
+在 Mac 浮窗里，本轮结束时，Clawd 会先庆祝约 4.4 秒，并留下未读红点。监听器只读查询本机 Antigravity 的已读与归档状态（`annotations/<uuid>.pbtxt` 中的 `last_user_view_time`、`marked_as_unread` 与 `archived`）：切去读完或归档对应对话后红点自动撤下，手动标记未读时红点也会重新出现（最多同时保留 6 个最近完成的未读对话；重启监听器时可恢复最近 12 小时内且晚于首次启用标记的未读提醒，不会重播庆祝）。如果对话完成时你一直停留在同一个对话窗口未切走，Antigravity 不会持续刷新 `last_user_view_time`，切出再切回该对话（或发送下一条消息）即可消除红点。所有工作结束且全部已读后，桌边留一只 Clawd 待机。
 
-开启光环时，对话调用 `schedule` 进入 5 秒至 12 小时的定时等待，Clawd 头顶会亮起银灰色莫比乌斯环并闭眼打盹。收到新消息、定时触发、中断、出错或开始新工作都会让它提前醒来。[查看状态静态对照](docs/states.png)（本移植版仅在定时等待时显示银灰光环）。
+开启光环时，对话调用 `schedule` 进入 5 秒至 12 小时的定时等待，Clawd 头顶会亮起扁平银灰色莫比乌斯环并闭眼打盹。收到新消息、定时触发、中断、出错或开始新工作都会让它提前醒来。[查看状态静态对照](docs/halo-states.png)（本移植版仅在定时等待时显示银灰光环）。
 
 <details>
 <summary><b>小助手、消息和后台命令 · 9 种动作</b></summary>
@@ -75,13 +102,13 @@
 <tr>
 <td align="center"><img src="docs/actions/failed.gif" alt="助手执行失败" width="100%"><br><b>助手执行失败</b><br>子代理报错时小屏亮红叉、冒烟并合上电脑。</td>
 <td align="center"><img src="docs/actions/stopped.gif" alt="助手被停止" width="100%"><br><b>助手被停止</b><br>子代理被取消时屏幕熄灭，合上电脑离开。</td>
-<td align="center"><img src="docs/actions/background.gif" alt="后台命令" width="100%"><br><b>后台命令</b><br>后台任务亮起小终端；命令失败时短暂显示红叉。</td>
+<td align="center"><img src="docs/actions/background.gif" alt="后台命令" width="100%"><br><b>后台命令</b><br>后台任务亮起小终端；全部完成亮绿勾，失败亮红叉。</td>
 </tr>
 </table>
 
 每组最多展示五只小助手，超出的数量以主屏彩条表示。彩条随助手工作时间增长，不能用来估算完成百分比。
 
-`send_message` 目标为子代理 UUID 时触发纸飞机或屏幕通话；对话活跃期间收到子代理的 `SYSTEM_MESSAGE` 时递出信封。步骤状态为 `RUNNING` 的后台任务会点亮小终端，持续至本轮结束或 30 分钟超时（不单独追踪后台任务结束）；命令返回错误或非零退出码时短暂亮起红叉。普通小助手在静默约 2 分钟后离开（有未完成工具调用时最长保留 30 分钟）。
+`send_message` 目标为子代理 UUID 时触发纸飞机或屏幕通话；对话活跃期间收到子代理的 `SYSTEM_MESSAGE` 时递出信封。`run_command` 转入后台并返回 `task-N` 编号后，小终端持续亮起，直到对应 `SYSTEM_MESSAGE` 返回退出码——全部成功亮起绿勾（若为重试通过还会撒彩纸），失败亮起红叉并触发迷你版命令反应动画。普通小助手在静默约 2 分钟后离开（有未完成工具调用时最长保留 30 分钟）。
 
 </details>
 

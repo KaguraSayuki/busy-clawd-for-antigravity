@@ -32,7 +32,7 @@ function makeEnv() {
     }
     appendFileSync(logPath(id), JSON.stringify(rec) + '\n')
   }
-  const writeAnnotation = (id: string, opts: { title?: string; viewMs?: number; markedUnread?: boolean }) => {
+  const writeAnnotation = (id: string, opts: { title?: string; viewMs?: number; markedUnread?: boolean; archived?: boolean }) => {
     const parts: string[] = []
     if (opts.title !== undefined) parts.push(`title:${JSON.stringify(opts.title)}`)
     if (opts.viewMs !== undefined) {
@@ -41,6 +41,7 @@ function makeEnv() {
       parts.push(`last_user_view_time:{seconds:${sec}  nanos:${nanos}}`)
     }
     if (opts.markedUnread !== undefined) parts.push(`marked_as_unread:${opts.markedUnread}`)
+    if (opts.archived !== undefined) parts.push(`archived:${opts.archived}`)
     writeFileSync(join(annotations, id + '.pbtxt'), parts.join('  ') + '\n')
   }
   const cleanup = () => rmSync(dir, { recursive: true, force: true })
@@ -163,10 +164,11 @@ test('CANCELED -> pause, CHECKPOINT -> compact, and duplicated step_index lines 
     await wait(500)
     assert.equal(get().act, 'ponder')
 
-    // CHECKPOINT -> compact
+    // CHECKPOINT -> compact + summary reaction
     env.writeStep(MAIN_ID, { step_index: 1, source: 'SYSTEM', type: 'CHECKPOINT', content: 'compacted' })
     const compacted = await waitFor(get, d => d.act === 'compact')
     assert.equal(compacted.isCompacted, true)
+    assert.ok(compacted.reactions?.some(r => r.kind === 'summary'))
 
     // CANCELED PLANNER_RESPONSE -> pause
     env.writeStep(MAIN_ID, {
@@ -388,6 +390,217 @@ test('restart restores unread desks finished within 12 h after parallel-since an
     // Now mark Chat A viewed -> unread clears to 0 desks
     env.writeAnnotation(MAIN_ID, { title: 'PRIVATE_CHAT_A', viewMs: now, markedUnread: false })
     await waitFor(get, d => (d.desks?.length ?? 0) === 0, 4000)
+  } finally {
+    stop()
+    env.cleanup()
+  }
+})
+
+test('command failure -> oops, repeat failure -> shield, retry success -> fixed without leaking command text', async () => {
+  const env = makeEnv()
+  const { get, stop } = startWatch({ brains: [env.brain] })
+  try {
+    env.writeStep(MAIN_ID, { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'run tests' })
+    await waitFor(get, d => d.act === 'ponder')
+
+    // First failure -> oops
+    env.writeStep(MAIN_ID, {
+      step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test -- --secret-token=XYZ123' } }],
+    })
+    env.writeStep(MAIN_ID, {
+      step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE',
+      exit_code: 1, content: 'Command exited with code 1',
+    })
+    const oops = await waitFor(get, d => d.reactions?.some(r => r.kind === 'oops') === true)
+    assert.equal(oops.reactions?.find(r => r.kind === 'oops')?.mini, false)
+    assert.doesNotMatch(JSON.stringify(oops), /secret-token|XYZ123|npm test/i)
+
+    // Repeat failure -> shield
+    env.writeStep(MAIN_ID, {
+      step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test -- --secret-token=XYZ123' } }],
+    })
+    env.writeStep(MAIN_ID, {
+      step_index: 4, source: 'MODEL', type: 'GENERIC', status: 'DONE',
+      exit_code: 1, content: 'Command exited with code 1',
+    })
+    await waitFor(get, d => d.reactions?.some(r => r.kind === 'shield') === true)
+
+    // Same command retried and succeeds -> fixed
+    env.writeStep(MAIN_ID, {
+      step_index: 5, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test -- --secret-token=XYZ123' } }],
+    })
+    env.writeStep(MAIN_ID, {
+      step_index: 6, source: 'MODEL', type: 'GENERIC', status: 'DONE',
+      exit_code: 0, content: 'Command exited with code 0',
+    })
+    const fixed = await waitFor(get, d => d.reactions?.some(r => r.kind === 'fixed') === true)
+    assert.doesNotMatch(JSON.stringify(fixed), /secret-token|XYZ123|npm test/i)
+  } finally {
+    stop()
+    env.cleanup()
+  }
+})
+
+test('background run_command tracks task-N completion via SYSTEM_MESSAGE with mini reactions and green/red terminal', async () => {
+  const env = makeEnv()
+  const { get, stop } = startWatch({ brains: [env.brain] })
+  try {
+    env.writeStep(MAIN_ID, { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'build in bg' })
+    await waitFor(get, d => d.act === 'ponder')
+
+    // Start background task 1
+    env.writeStep(MAIN_ID, {
+      step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'sh scripts/build-mac.sh' } }],
+    })
+    env.writeStep(MAIN_ID, {
+      step_index: 2, source: 'MODEL', type: 'GENERIC', status: 'DONE',
+      content: `Tool is running as a background task with task id: ${MAIN_ID}/task-1\nTask logs are available`,
+    })
+    await waitFor(get, d => d.shell === 'running')
+
+    // Task 1 fails -> shell: 'failed' + mini oops reaction
+    env.writeStep(MAIN_ID, {
+      step_index: 3, source: 'SYSTEM', type: 'SYSTEM_MESSAGE',
+      content: `[Message] timestamp=2027-01-01T00:00:00Z sender=${MAIN_ID}/task-1 priority=MESSAGE_PRIORITY_HIGH content=Task id "${MAIN_ID}/task-1" finished with result:\nDuration: 8s\nCommand exited with code 1.\n`,
+    })
+    const failed = await waitFor(get, d => d.shell === 'failed' && d.reactions?.some(r => r.kind === 'oops' && r.mini) === true)
+    assert.equal(failed.shell, 'failed')
+
+    // Start background task 2 with same command -> succeeds -> shell: 'completed' + mini fixed
+    env.writeStep(MAIN_ID, {
+      step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'run_command', args: { CommandLine: 'sh scripts/build-mac.sh' } }],
+    })
+    env.writeStep(MAIN_ID, {
+      step_index: 5, source: 'MODEL', type: 'GENERIC', status: 'DONE',
+      content: `Tool is running as a background task with task id: ${MAIN_ID}/task-2`,
+    })
+    await waitFor(get, d => d.shell === 'running')
+
+    env.writeStep(MAIN_ID, {
+      step_index: 6, source: 'SYSTEM', type: 'SYSTEM_MESSAGE',
+      content: `[Message] timestamp=2027-01-01T00:01:00Z sender=${MAIN_ID}/task-2 priority=MESSAGE_PRIORITY_HIGH content=Task id "${MAIN_ID}/task-2" finished with result:\nDuration: 9s\nCommand exited with code 0.\n`,
+    })
+    const completed = await waitFor(get, d => d.shell === 'completed' && d.reactions?.some(r => r.kind === 'fixed' && r.mini) === true)
+    assert.equal(completed.shell, 'completed')
+  } finally {
+    stop()
+    env.cleanup()
+  }
+})
+
+test('all 6 Antigravity-exclusive triggers emit their reactions without setting persistent:true', async () => {
+  const env = makeEnv()
+  const { get, stop } = startWatch({ brains: [env.brain] })
+  try {
+    env.writeStep(MAIN_ID, { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'full flow' })
+    await waitFor(get, d => d.act === 'ponder')
+
+    // 1. exit_plan_mode -> blueprint
+    env.writeStep(MAIN_ID, {
+      step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'exit_plan_mode', args: {} }],
+    })
+    const bp = await waitFor(get, d => d.reactions?.some(r => r.kind === 'blueprint') === true)
+    assert.notEqual(bp.persistent, true)
+
+    // 2. enter_plan_mode -> review
+    env.writeStep(MAIN_ID, {
+      step_index: 2, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{ name: 'enter_plan_mode', args: { reason: 'check' } }],
+    })
+    await waitFor(get, d => d.reactions?.some(r => r.kind === 'review') === true)
+
+    // 3. update_steps advancing done count -> checklist
+    env.writeStep(MAIN_ID, {
+      step_index: 3, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{
+        name: 'update_steps',
+        args: {
+          steps: [
+            { title: 'Step A', status: 'done' },
+            { title: 'Step B', status: 'in_progress' },
+          ],
+        },
+      }],
+    })
+    await waitFor(get, d => d.reactions?.some(r => r.kind === 'checklist') === true)
+
+    // 4. write_file with ArtifactMetadata -> artifact
+    env.writeStep(MAIN_ID, {
+      step_index: 4, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{
+        name: 'write_file',
+        args: {
+          Path: '/secret/artifact/report.md',
+          ArtifactMetadata: { UserFacing: true, RequestFeedback: false, Summary: 'Report' },
+        },
+      }],
+    })
+    await waitFor(get, d => d.reactions?.some(r => r.kind === 'artifact') === true)
+
+    // 5. invoke_subagent image-generator -> easel
+    env.writeStep(MAIN_ID, {
+      step_index: 5, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{
+        name: 'invoke_subagent',
+        args: { TypeName: 'image-generator', Role: 'Painter', Prompt: 'draw cat' },
+      }],
+    })
+    await waitFor(get, d => d.reactions?.some(r => r.kind === 'easel') === true)
+
+    // 6. invoke_subagent browser + BROWSER_HOST_FACTS -> shutter
+    env.writeStep(MAIN_ID, {
+      step_index: 6, source: 'MODEL', type: 'PLANNER_RESPONSE',
+      tool_calls: [{
+        name: 'invoke_subagent',
+        args: { TypeName: 'browser', Role: 'Inspector', Prompt: 'open site' },
+      }],
+    })
+    const shutter = await waitFor(get, d => d.reactions?.some(r => r.kind === 'shutter') === true)
+    const countAfterBrowser = shutter.reactions?.filter(r => r.kind === 'shutter').length ?? 0
+
+    // SYSTEM_MESSAGE with BROWSER_HOST_FACTS also triggers shutter
+    env.writeStep(MAIN_ID, {
+      step_index: 7, source: 'SYSTEM', type: 'SYSTEM_MESSAGE',
+      content: '<BROWSER_HOST_FACTS>latest screenshot path: /tmp/s.png</BROWSER_HOST_FACTS>',
+    })
+    await waitFor(get, d => (d.reactions?.filter(r => r.kind === 'shutter').length ?? 0) > countAfterBrowser)
+
+    // SYSTEM_MESSAGE with [plan review due] also triggers review
+    const reviewCount = get().reactions?.filter(r => r.kind === 'review').length ?? 0
+    env.writeStep(MAIN_ID, {
+      step_index: 8, source: 'SYSTEM', type: 'SYSTEM_MESSAGE',
+      content: '[plan review due] please hand back to planner',
+    })
+    const final = await waitFor(get, d => (d.reactions?.filter(r => r.kind === 'review').length ?? 0) > reviewCount)
+    assert.notEqual(final.persistent, true)
+    assert.doesNotMatch(JSON.stringify(final), /\/secret\/artifact|draw cat|open site/i)
+  } finally {
+    stop()
+    env.cleanup()
+  }
+})
+
+test('archived:true in annotations clears unread red dots immediately', async () => {
+  const env = makeEnv()
+  const { get, stop } = startWatch({ brains: [env.brain], data: env.data, parallel: () => true })
+  try {
+    const startMs = Date.now()
+    env.writeAnnotation(MAIN_ID, { title: 'CHAT_ARCHIVED', viewMs: startMs - 5000, markedUnread: false, archived: false })
+    env.writeStep(MAIN_ID, { step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'hi' })
+    await waitFor(get, d => d.act === 'ponder')
+
+    env.writeStep(MAIN_ID, { step_index: 1, source: 'MODEL', type: 'PLANNER_RESPONSE', content: 'done' }, new Date(Date.now() + 50))
+    await waitFor(get, d => d.desks?.some(desk => desk.unread) === true, 6000)
+
+    // Archive conversation -> unread clears even though viewMs < doneAt
+    env.writeAnnotation(MAIN_ID, { title: 'CHAT_ARCHIVED', viewMs: startMs - 5000, markedUnread: true, archived: true })
+    await waitFor(get, d => (d.desks?.filter(desk => desk.unread).length ?? 0) === 0, 4000)
   } finally {
     stop()
     env.cleanup()

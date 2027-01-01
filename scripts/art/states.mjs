@@ -1,9 +1,9 @@
-// Render docs/states.png (1200x344): 执行中 / 思考中 (no halo) / 定时打盹 (gray halo).
+// Render docs/halo-states.png (1200x344): 执行中 / 思考中 (no halo) / 定时打盹 (flat gray halo).
 import { pathToFileURL } from 'node:url'
 import sharp from 'sharp'
 import { Engine, idle } from '../../src/engine.ts'
+import { clawdPicture } from '../../src/desktop-art.ts'
 import { compose } from '../../src/stage.ts'
-import { haloFrame } from '../../src/halo.ts'
 import * as clawd from '../../src/clawd.ts'
 import { blit } from './raster.ts'
 
@@ -56,16 +56,7 @@ export async function renderStates() {
         const e = new Engine(clawd.NOBODY, { 'silly/*': false, 'idle/*': false }, false, clawd)
         e.update({ ...idle, act: 'sleep', persistent: true })
         for (let i = 0; i < 210; i++) { e.advance(); e.draw(undefined, true) }
-        return compose(
-          [{
-            parts: e.draw(undefined, true),
-            room: 0,
-            sleeping: true,
-            resting: 'sleep',
-            haloFrame: haloFrame(e.steps, false, true),
-          }],
-          { width: 140, height: 64, gap: 0, zoom: 1 },
-        ).parts
+        return compose([clawdPicture(e, false, true)], { width: 140, height: 64, gap: 0, zoom: 1 }).parts
       },
     },
   ]
@@ -84,8 +75,8 @@ export async function renderStates() {
     blit(canvas, width, parts, scale, dx, dy)
   }
 
-  await sharp(canvas, { raw: { width, height, channels: 4 } }).png().toFile('docs/states.png')
-  console.log('Rendered docs/states.png')
+  await sharp(canvas, { raw: { width, height, channels: 4 } }).png().toFile('docs/halo-states.png')
+  console.log('Rendered docs/halo-states.png')
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {

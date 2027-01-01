@@ -9,6 +9,7 @@ const MAX_CACHE = 256
 
 const VIEW_TIME_RE = /last_user_view_time:\s*\{\s*seconds:\s*(\d+)(?:\s+nanos:\s*(\d+))?\s*\}/
 const MARKED_UNREAD_RE = /marked_as_unread:\s*(true|false)/
+const ARCHIVED_RE = /\barchived:\s*(true|false)\b/
 
 type Cached = {
   next: number
@@ -46,17 +47,22 @@ export function receiptReader() {
         const buf = Buffer.allocUnsafe(stat.size)
         const n = readSync(fd, buf, 0, stat.size, 0)
         const text = buf.toString('utf8', 0, n)
-        const viewMatch = VIEW_TIME_RE.exec(text)
-        const unreadMatch = MARKED_UNREAD_RE.exec(text)
-        if (viewMatch || unreadMatch) {
-          const seconds = viewMatch ? Number(viewMatch[1]) : 0
-          const nanos = viewMatch?.[2] ? Number(viewMatch[2]) : 0
-          const viewMs = Number.isFinite(seconds) && Number.isFinite(nanos)
-            ? seconds * 1000 + Math.floor(nanos / 1_000_000)
-            : 0
-          receipt = {
-            viewMs,
-            markedUnread: unreadMatch?.[1] === 'true',
+        const archivedMatch = ARCHIVED_RE.exec(text)
+        if (archivedMatch?.[1] === 'true') {
+          receipt = { viewMs: Infinity, markedUnread: false }
+        } else {
+          const viewMatch = VIEW_TIME_RE.exec(text)
+          const unreadMatch = MARKED_UNREAD_RE.exec(text)
+          if (viewMatch || unreadMatch) {
+            const seconds = viewMatch ? Number(viewMatch[1]) : 0
+            const nanos = viewMatch?.[2] ? Number(viewMatch[2]) : 0
+            const viewMs = Number.isFinite(seconds) && Number.isFinite(nanos)
+              ? seconds * 1000 + Math.floor(nanos / 1_000_000)
+              : 0
+            receipt = {
+              viewMs,
+              markedUnread: unreadMatch?.[1] === 'true',
+            }
           }
         }
       }

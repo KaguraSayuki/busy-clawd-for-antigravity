@@ -1,6 +1,6 @@
 {
   "name": "busy-clawd-for-antigravity",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Busy Clawd for Antigravity brings a pixel companion to each local macOS Antigravity conversation, with a browser fallback and terminal view.",
   "license": "MIT",
   "type": "module",

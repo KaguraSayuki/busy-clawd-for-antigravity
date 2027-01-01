@@ -2,9 +2,9 @@
 
 [KaguraSayuki/busy-clawd-for-antigravity](https://github.com/KaguraSayuki/busy-clawd-for-antigravity) 是 [busy-clawd-for-codex](https://github.com/KaguraSayuki/busy-clawd-for-codex) 面向 macOS 版 **Antigravity Desktop**（`com.google.antigravity` 与 `com.google.GeminiMacOS` / `Gemini.app`）的移植版，像素造型与动作来自 [samyin999 的 Busy Clawd](vendor/busy-clawd/README.md)。Mac 浮窗默认使用 Clawd，终端与本地浏览器回退视图使用小云。
 
-![Clawd 的状态与光环对照](docs/states.png)
+![Clawd 的状态与光环对照](docs/halo-states.png)
 
-> 注：左侧与中间为正常工作与思考状态；仅在调用 `schedule` 定时等待时，头顶显示银灰色莫比乌斯光环。
+> 注：左侧与中间为正常工作与思考状态；仅在调用 `schedule` 定时等待时，头顶显示扁平银灰色莫比乌斯光环。
 
 ## 安装
 
@@ -72,20 +72,22 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 | Antigravity 日志事件 / 工具 | 桌宠动作 | 说明 |
 | --- | --- | --- |
 | `USER_INPUT` | 开始思考（`ponder`） | 开启新一轮，清空旧未读红点与临时状态 |
-| `run_command` / `call_mcp_tool` / `manage_task` / 其他工具 | 运行命令（`command`） | `GENERIC` 返回后保持约 1.8 秒，随后转入继续思考 |
+| `run_command` / `call_mcp_tool` / `manage_task` / 其他工具 | 运行命令（`command`）+ 失败/盾牌/重试反应 | `GENERIC` 返回后保持约 1.8 秒转入继续思考；非零退出码触发飞红叉（`oops`），连续/重复失败举 Esc 盾（`shield`），同轮相同命令重试成功撒彩纸（`fixed`） |
 | `read_file` / `view_file` / `list_dir` / `grep_search` / `find_by_name` / `read_url_content` 等 | 读取与查找（`read`） | 含 `read_*`、`view_*`、`list_*`、`get_*`、`find_*`、`grep_*`、`search_*` |
-| `edit_file` / `write_file` / `replace_file_content` / `multi_replace_file_content` / `write_to_file` | 编辑文件（`code`） | 同一轮同时调用多工具时按优先级展示 |
+| `edit_file` / `write_file` / `replace_file_content` / `multi_replace_file_content` / `write_to_file` | 编辑文件（`code`） | 同一轮同时调用多工具时按优先级展示；携带 `ArtifactMetadata` 时附加「生成报告工件（`artifact`）」反应 |
 | `search_web` / 浏览器工具（名称含 `browser`） | 浏览网页（`web`） | 搜索与网页操作 |
-| `invoke_subagent` / `send_message` / `manage_subagents` / `define_subagent` / `run_workflow` / `swarm` | 协调子代理（`team`） | `send_message` 目标为 UUID 时附带纸飞机或屏幕通话 |
+| `invoke_subagent` / `send_message` / `manage_subagents` / `define_subagent` / `run_workflow` / `swarm` | 协调子代理（`team`） | `send_message` 目标为 UUID 时附带纸飞机或屏幕通话；调用 `image-generator` 附加「AI 画板作画（`easel`）」；调用 `browser` 或收到 `BROWSER_HOST_FACTS` 附加「浏览器取景快门（`shutter`）」 |
 | `ask_question` | 保持思考并抬升位置 | 预留问答卡高度，下一条结果或用户输入后恢复 |
-| `update_focus` / `update_steps` / `exit_plan_mode` | 不切换姿态 | 仅维持当前思考状态 |
-| `schedule`（`DurationSeconds` 为 5 秒至 12 小时） | 定时打盹（`sleep`） | 头顶亮起银灰色莫比乌斯环；新消息、定时触发、中断、出错或新工作会提前唤醒 |
+| `exit_plan_mode` | 出规划蓝图（`blueprint`） | 退出 Plan Mode 交出方案时，在绘图桌上展开蓝图、盖绿勾并卷起 |
+| `enter_plan_mode` / `[plan review]` / `[plan review due]` | 规划复审（`review`） | 退回规划模型复审时，拿放大镜巡检蓝图节点并标出修订 |
+| `update_steps`（已完成数增加且步骤数 ≥ 2） | 推进清单打勾（`checklist`） | 在剪贴板上勾选进度条（4 秒防抖，全部完成时立即播放） |
+| `update_focus` | 不切换姿态 | 仅维持当前思考状态 |
+| `schedule`（`DurationSeconds` 为 5 秒至 12 小时） | 定时打盹（`sleep`） | 头顶亮起扁平银灰色莫比乌斯环；新消息、定时触发、中断、出错或新工作会提前唤醒 |
 | 无工具调用的 `PLANNER_RESPONSE` | 本轮结束（`done`） | 庆祝约 4.4 秒后回到待机或保留未读红点 |
-| `GENERIC`（`status: "RUNNING"`） | 小终端运行中 | 后台任务亮起小终端，持续至本轮结束或 30 分钟超时 |
-| `GENERIC`（`status: "ERROR"` 或非零 `exit_code`） | 小终端红叉 | 命令失败后短暂展示约 5.5 秒 |
+| `run_command` 后台任务（`task-N`）与 `SYSTEM_MESSAGE` 完成回执 | 小终端运行 / 绿勾 / 红叉 + 迷你命令反应 | 后台命令启动亮小终端；按 `task-N` 追踪完成退出码，全部成功亮绿勾，失败亮红叉并触发迷你版 `oops`/`shield`/`fixed` |
 | 子代理目录（第 0 步 `SYSTEM_MESSAGE` 含 `sender=<父UUID>`） | 小助手入座 / 嵌套小助手 | 最多 5 位入座，更多以主屏彩条表示；子代理的子代理坐在上级电脑上 |
 | 活跃期收到 `SYSTEM_MESSAGE`（`sender=<子代理UUID>`） | 收到来信 | 信封从屏幕递出 |
-| `CHECKPOINT` | 压缩上下文（`compact`） | 展示约 3 秒 |
+| `CHECKPOINT` | 压缩上下文（`compact` + `summary`） | 书本装订压机拉杆折纸并盖绿勾（约 4 秒） |
 | `PLANNER_RESPONSE`（`status: "CANCELED"`） | 本轮被中断（`pause`） | 停在当前画面约 15 秒；子代理取消则合上电脑离开 |
 | `ERROR_MESSAGE`（`RESOURCE_EXHAUSTED` / `quota` / `rate limit` / `429`） | 用量受限（`spent`） | 趴键盘 / 热可可 / 吧台动画 |
 | `ERROR_MESSAGE`（`attempt N` / `503` / `No capacity` / `Unavailable` / `tls` / `timeout`） | 连接重试（`stuck`） | 信号闪烁，保持活跃等待重试 |
@@ -99,8 +101,8 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
   - `~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl`
   - 若存在则同时扫描 `~/.gemini/antigravity-ide/brain/` 与 `~/.gemini/antigravity-cli/brain/`
   - 设置 `ANTIGRAVITY_HOME` 时改为仅扫描 `$ANTIGRAVITY_HOME/brain/`
-- **已读回执（只读）**：并行模式下，监听器还会只读检查同级目录 `~/.gemini/antigravity/annotations/<uuid>.pbtxt`（单文件上限 64 KiB，按 `mtime` / `size` 缓存，单对话每 700 毫秒最多检查一次），仅通过正则提取 `last_user_view_time` 与 `marked_as_unread`，**忽略对话标题及其他字段**，也不写入或修改任何注释文件。数据目录中的空文件 `parallel-since` 以修改时间记录首次启用时刻，使重启后可恢复最近 12 小时内未读的对话，同时避免导入历史积压对话。若某对话尚无对应 `.pbtxt` 文件，则回退为仅在当前运行期观察到工作完成后显示红点。
-- **扫描边界与隐私**：最多追踪最近 48 份日志，单文件仅读取末尾 512 KiB（首次启动及每约 10 秒向前回溯 12 小时，对超过 10 分钟的旧日志仅检查末尾 64 KiB 以恢复未到期的定时打盹与最近完成的未读对话）。原始 `transcript.jsonl` 包含提示词、源码和命令输出，所有解析均在本机完成：代码仅解析步骤类型、状态、时间戳、`step_index`、工具名和退出码；仅对正文中 `sender=<uuid>`、子代理创建结果中的 `conversationId` 及错误类型做正则匹配。**不向浮窗传递任何提示词、标题、代码、路径、输出内容或对话 UUID**，小助手仅使用进程内递增数字编号。
+- **已读回执（只读）**：并行模式下，监听器还会只读检查同级目录 `~/.gemini/antigravity/annotations/<uuid>.pbtxt`（单文件上限 64 KiB，按 `mtime` / `size` 缓存，单对话每 700 毫秒最多检查一次），仅通过正则提取 `last_user_view_time`、`marked_as_unread` 与 `archived`，**忽略对话标题及其他字段**，也不写入或修改任何注释文件。已归档（`archived: true`）的对话会立即撤下红点。数据目录中的空文件 `parallel-since` 以修改时间记录首次启用时刻，使重启后可恢复最近 12 小时内未读的对话，同时避免导入历史积压对话。若某对话尚无对应 `.pbtxt` 文件，则回退为仅在当前运行期观察到工作完成后显示红点。
+- **扫描边界与隐私**：最多追踪最近 48 份日志，单文件仅读取末尾 512 KiB（首次启动及每约 10 秒向前回溯 12 小时，对超过 10 分钟的旧日志仅检查末尾 64 KiB 以恢复未到期的定时打盹与最近完成的未读对话）。原始 `transcript.jsonl` 包含提示词、源码和命令输出，所有解析均在本机完成：代码仅解析步骤类型、状态、时间戳、`step_index`、工具名、退出码、是否携带 `ArtifactMetadata`、`update_steps` 完成计数以及 `invoke_subagent.TypeName`；重试识别仅在内存中对规范化命令计算 SHA-256 哈希；仅对正文中 `sender=<uuid>`、子代理 `conversationId`、后台任务 `task-N` 退出码及错误类型做正则匹配。**不向浮窗传递任何提示词、标题、命令文本、代码、路径、输出内容或对话 UUID**，小助手仅使用进程内递增数字编号。
 - **进程通信与本地状态**：
   - 后台监听器与 macOS 浮窗通过 `/private/tmp/busy-clawd-for-antigravity.XXXXXX/crew` 一次性私有 Unix 套接字通信，不监听任何 TCP 端口（Linux 浏览器回退模式仅在 `127.0.0.1` 随机端口和随机路径前缀下提供服务）。
   - 运行状态保存在 `~/.gemini/antigravity/plugin_data/busy-clawd-for-antigravity/`（或 `PLUGIN_DATA`），仅含 `crew.pid`、`paused`、`parallel-since` 和 `crew.json`（只记录 `pid`、`display`、`act`、`agents`、`drawn`、`mains`、`halos`、`sleeping`、`unread`、`placement`，不写入对话 ID、文本或坐标）。
@@ -115,9 +117,8 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 
 1. **按已完成步骤刷新**：Antigravity 会在每个步骤完成后追加写入 `transcript.jsonl`，因此单次长时间思考或文本生成期间，桌宠会停留在 `ponder` / `think` 姿态直到该步骤落盘。
 2. **停留在当前对话时的红点刷新时机**：实测 Antigravity 在切换进入对话时刷新 `annotations/<uuid>.pbtxt` 的 `last_user_view_time`，但若你一直停留在同一个对话窗口未切走，该时间戳不会随新回复持续推进；因此当前正在浏览的对话完成后若出现红点，切出再切回该对话（或继续发下一条消息）即可清除。
-3. **后台任务结束不单独通知**：`GENERIC` 的 `RUNNING` 状态点亮小终端后，持续至本轮结束或 30 分钟超时。
-4. **未授权时的位置估算**：问答卡与默认窗口估算沿用通用居中输入框几何参数；非标准侧栏宽度、多行输入或缩放比例下可能存在偏移，建议开启辅助功能权限获得实时贴靠。
-5. **平台范围**：仅提供 macOS 原生浮窗（以及 Linux 浏览器回退与终端模式），不包含 Windows 浮窗和独立宠物包，也不追踪无本地 `transcript.jsonl` 的云端/远端会话。
+3. **未授权时的位置估算**：问答卡与默认窗口估算沿用通用居中输入框几何参数；非标准侧栏宽度、多行输入或缩放比例下可能存在偏移，建议开启辅助功能权限获得实时贴靠。
+4. **平台范围**：仅提供 macOS 原生浮窗（以及 Linux 浏览器回退与终端模式），不包含 Windows 浮窗和独立宠物包，也不追踪无本地 `transcript.jsonl` 的云端/远端会话。
 
 ## 从本地源码更新
 

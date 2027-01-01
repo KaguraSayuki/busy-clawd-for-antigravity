@@ -1,8 +1,9 @@
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { CommandResults } from './command-results.ts'
 import { receiptReader, sinceMarker } from './receipts.ts'
-import type { Act, Cut, Desk, Doing, Mail, OwnWork, Shell, Spent } from './types'
+import type { Act, Cut, Desk, Doing, Mail, OwnWork, Reaction, Shell, Spent } from './types'
 
 export type WatchOptions = {
   home?: string
@@ -33,6 +34,10 @@ const SHELL_RESULT_MS = 5500
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SENDER_UUID_RE = /\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i
 const SUBAGENT_ID_RE = /"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/i
+const BG_TASK_ID_RE = /Tool is running as a background task with task id:\s*([^\s\r\n]+)/
+const BG_TASK_DONE_RE = /Task id "([^"]+)" finished with result:/
+const BG_TASK_SENDER_RE = /\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/task-\d+)\b/i
+const EXIT_CODE_RE = /Command exited with code (-?\d+)/
 
 export function brainRoots(home?: string): string[] {
   const custom = home || process.env.ANTIGRAVITY_HOME
@@ -75,6 +80,21 @@ function parseNum(value: unknown): number | undefined {
   return undefined
 }
 
+function parseSteps(raw: unknown): unknown[] | undefined {
+  if (Array.isArray(raw)) return raw
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) return parsed
+      if (typeof parsed === 'string') {
+        const inner = JSON.parse(parsed)
+        if (Array.isArray(inner)) return inner
+      }
+    } catch { /* ignore */ }
+  }
+  return undefined
+}
+
 type CallKind = OwnWork | 'team' | 'question' | 'sleep' | 'ignore'
 
 const READ_TOOLS = new Set([
@@ -87,7 +107,7 @@ const CODE_TOOLS = new Set([
 const TEAM_TOOLS = new Set([
   'invoke_subagent', 'send_message', 'manage_subagents', 'define_subagent', 'run_workflow', 'swarm',
 ])
-const IGNORE_TOOLS = new Set(['update_focus', 'update_steps', 'exit_plan_mode'])
+const IGNORE_TOOLS = new Set(['update_focus', 'update_steps', 'exit_plan_mode', 'enter_plan_mode'])
 
 function classifyTool(name: string): CallKind {
   if (IGNORE_TOOLS.has(name)) return 'ignore'
@@ -109,7 +129,8 @@ const WORK_RANK: Record<OwnWork | 'team', number> = {
   code: 5,
 }
 
-type OpenCall = { kind: CallKind; isCommand: boolean }
+type OpenCall = { kind: CallKind; isCommand: boolean; runCommand?: boolean; command?: string }
+type BgJob = { since: number; command?: string }
 type Agent = { active: boolean; at: number; cut?: Cut }
 type Track = {
   id: string; parent: string; root: string; offset: number; size: number; inode: number; mtime: number; latest: number
@@ -118,13 +139,17 @@ type Track = {
   active: boolean; act: Act; task: OwnWork | null; computer: number; until: number
   foreground?: boolean; spent?: Spent; cut?: Cut; compacted?: boolean
   openCalls: OpenCall[]
-  jobs?: Map<string, number>
+  jobs?: Map<string, BgJob>
   shell?: Exclude<Shell, 'running'>
   shellUntil?: number
   question?: string
   sleep?: { id: string; until: number }
   agents: Map<string, Agent>
   mail: { id: number; way: Mail['way']; target?: string }[]
+  reactions: Reaction[]
+  commandResults: CommandResults
+  doneSteps: number
+  lastChecklistAt: number
 }
 
 function scheduleSleep(calls: unknown[], stepId: string, at: number, now: number): { id: string; until: number } | undefined {
@@ -140,7 +165,7 @@ function scheduleSleep(calls: unknown[], stepId: string, at: number, now: number
   return undefined
 }
 
-function consume(t: Track, record: Fields, now: number, nextMail: () => number) {
+function consume(t: Track, record: Fields, now: number, nextMail: () => number, nextReaction: () => number) {
   const type = str(record.type)
   if (!type) return
   const status = str(record.status)
@@ -207,6 +232,9 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
   const send = (way: Mail['way'], target?: string) => {
     if (now - time < 2500) t.mail = [...t.mail.slice(-3), { id: nextMail(), way, ...(target && { target }) }]
   }
+  const react = (kind: Reaction['kind'], mini = false) => {
+    if (now - time < 2500) t.reactions = [...t.reactions.slice(-3), { id: nextReaction(), kind, mini }]
+  }
 
   switch (type) {
     case 'USER_INPUT': {
@@ -216,6 +244,10 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
       t.task = null
       t.computer = (t.computer + 1) % 5
       t.mail = []
+      t.reactions = []
+      t.commandResults = new CommandResults()
+      t.doneSteps = 0
+      t.lastChecklistAt = 0
       clearCalls()
       for (const [id, info] of t.agents) {
         if (info.active) t.agents.delete(id)
@@ -250,14 +282,41 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
               kind = 'command'
             }
           }
-          const isCommand = name === 'run_command' || kind === 'command'
-          if (t.openCalls.length < 128) t.openCalls.push({ kind, isCommand })
-          if (name === 'run_command') t.foreground = true
+          const runCommand = name === 'run_command'
+          const isCommand = runCommand || kind === 'command'
+          const command = runCommand ? (unquote(args.CommandLine).trim() || undefined) : undefined
+          if (t.openCalls.length < 128) t.openCalls.push({ kind, isCommand, runCommand, command })
+          if (runCommand) t.foreground = true
           if (kind === 'question') t.question = 'ask'
           if (name === 'send_message') {
             const recipient = unquote(args.Recipient)
             if (UUID_RE.test(recipient)) send('out', recipient)
           }
+          // Antigravity-exclusive tool triggers
+          if (name === 'exit_plan_mode') {
+            react('blueprint')
+          } else if (name === 'enter_plan_mode') {
+            react('review')
+          } else if (name === 'update_steps') {
+            const steps = parseSteps(args.steps)
+            if (steps && steps.length >= 2) {
+              const doneCount = steps.filter(s => str(fields(s).status) === 'done').length
+              if (doneCount > t.doneSteps) {
+                t.doneSteps = doneCount
+                if (time - t.lastChecklistAt >= 4000 || doneCount === steps.length) {
+                  t.lastChecklistAt = time
+                  react('checklist')
+                }
+              }
+            }
+          } else if ((name === 'write_file' || name === 'edit_file' || name === 'write_to_file') && args.ArtifactMetadata !== undefined) {
+            react('artifact')
+          } else if (name === 'invoke_subagent') {
+            const subType = unquote(args.TypeName).toLowerCase()
+            if (subType === 'image-generator') react('easel')
+            else if (subType === 'browser') react('shutter')
+          }
+
           if (kind !== 'ignore' && kind !== 'question' && kind !== 'sleep') {
             hasNonSleepWork = true
             if (!strongest || WORK_RANK[kind] > WORK_RANK[strongest]) strongest = kind
@@ -295,14 +354,31 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
         const match = SUBAGENT_ID_RE.exec(content)
         if (match) agent(match[1], 'started')
       }
-      if (status === 'RUNNING') {
+      const bgMatch = BG_TASK_ID_RE.exec(content)
+      if (status === 'RUNNING' || bgMatch) {
         if (!t.jobs) {
           t.jobs = new Map()
           delete t.shell
           delete t.shellUntil
+          t.commandResults.resetBatch()
         }
-        const jobId = String(record.step_index ?? time)
-        if (t.jobs.size < 64 || t.jobs.has(jobId)) t.jobs.set(jobId, time)
+        const jobId = bgMatch ? bgMatch[1] : String(record.step_index ?? time)
+        if (t.jobs.size < 64 || t.jobs.has(jobId)) {
+          t.jobs.set(jobId, { since: time, command: popped?.command })
+        }
+      } else if (popped?.runCommand) {
+        const exitCode = parseNum(record.exit_code)
+        const result: Exclude<Shell, 'running'> = status === 'CANCELED'
+          ? 'stopped'
+          : (status === 'ERROR' || (exitCode !== undefined && exitCode !== 0))
+            ? 'failed'
+            : 'completed'
+        if (result === 'failed' && !t.jobs) {
+          t.shell = 'failed'
+          t.shellUntil = time + SHELL_RESULT_MS
+        }
+        const kind = t.commandResults.finish({ command: popped.command }, result, time, false, true)
+        if (kind) react(kind, false)
       } else {
         const exitCode = parseNum(record.exit_code)
         const failed = status === 'ERROR' || (exitCode !== undefined && exitCode !== 0)
@@ -321,6 +397,39 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
     case 'SYSTEM_MESSAGE': {
       delete t.sleep
       const content = str(record.content)
+      if (content.includes('[plan review]') || content.includes('[plan review due]')) {
+        react('review')
+        if (!t.active) show('ponder')
+      }
+      if (content.includes('BROWSER_HOST_FACTS')) {
+        react('shutter')
+      }
+      const taskDone = BG_TASK_DONE_RE.exec(content) ?? BG_TASK_SENDER_RE.exec(content)
+      if (taskDone) {
+        const taskId = taskDone[1]
+        const job = t.jobs?.get(taskId)
+        if (job && t.jobs) {
+          t.jobs.delete(taskId)
+          t.activity = time
+          const codeMatch = EXIT_CODE_RE.exec(content)
+          const result: Exclude<Shell, 'running'> = codeMatch
+            ? (Number(codeMatch[1]) === 0 ? 'completed' : 'failed')
+            : /timed out|killed|canceled|cancelled|abort/i.test(content)
+              ? 'stopped'
+              : /failed|error/i.test(content)
+                ? 'failed'
+                : 'completed'
+          if (result === 'failed' || !t.shell || t.shell === 'completed') t.shell = result
+          const last = t.jobs.size === 0
+          const kind = t.commandResults.finish({ command: job.command }, result, time, true, last)
+          if (kind) react(kind, true)
+          if (last) {
+            delete t.jobs
+            t.shellUntil = time + SHELL_RESULT_MS
+          }
+        }
+        break
+      }
       const match = SENDER_UUID_RE.exec(content)
       if (match) {
         if (t.active) {
@@ -352,7 +461,8 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number) 
 
     case 'CHECKPOINT': {
       t.compacted = true
-      show('compact', 3000)
+      show('compact', 4000)
+      react('summary')
       break
     }
   }
@@ -404,7 +514,6 @@ function lastFinish(path: string, mtime: number, size: number, cache: FinishCach
     if (!isSubagent && stat.size > 0) {
       const tailOffset = Math.max(0, stat.size - SLEEP_TAIL)
       const tail = readChunk(tailOffset, SLEEP_TAIL)
-      // Find the last complete newline-terminated line.
       let end = tail.lastIndexOf(10)
       while (end > 0) {
         const prev = tail.lastIndexOf(10, end - 1)
@@ -450,7 +559,16 @@ function fresh(t: Track, now: number, limit: number) {
   return t.active && now - t.activity <= (pending(t, now) ? limit : HELPER_FRESH)
 }
 
-function update(path: string, id: string, root: string, previous: Track | undefined, now: number, nextMail: () => number, limit: number) {
+function update(
+  path: string,
+  id: string,
+  root: string,
+  previous: Track | undefined,
+  now: number,
+  nextMail: () => number,
+  nextReaction: () => number,
+  limit: number,
+) {
   const info = lstatSync(path, { throwIfNoEntry: false })
   if (!info?.isFile()) return
   const old = now - info.mtimeMs > STALE
@@ -467,7 +585,6 @@ function update(path: string, id: string, root: string, previous: Track | undefi
       const buf = Buffer.allocUnsafe(len)
       return buf.subarray(0, readSync(fd, buf, 0, len, offset))
     }
-    // Cold recovery for older transcripts: cheaply rule out non-sleeping files.
     const tail = recover ? chunk(Math.max(0, size - SLEEP_TAIL), SLEEP_TAIL) : undefined
     if (tail && !tail.includes('"schedule"')) return
 
@@ -487,7 +604,8 @@ function update(path: string, id: string, root: string, previous: Track | undefi
       t = {
         id, parent, root, offset: 0, size, inode, mtime, latest: 0, lastStep: -1,
         turn: 0, activity: 0, active: false, act: 'idle', task: null, computer: 0, until: 0,
-        openCalls: [], agents: new Map(), mail: [],
+        openCalls: [], agents: new Map(), mail: [], reactions: [], commandResults: new CommandResults(),
+        doneSteps: 0, lastChecklistAt: 0,
       }
     }
     t.mtime = mtime
@@ -495,7 +613,6 @@ function update(path: string, id: string, root: string, previous: Track | undefi
     const start = Math.max(0, size - (tail?.length ?? TAIL))
     const offset = Math.max(t.offset, start)
     const buf = tail ? tail.subarray(offset - start) : chunk(offset)
-    // Never retain partial lines. Resume at the first unread byte next poll.
     let pos = 0
     if (offset > t.offset) {
       const nl = buf.indexOf(10)
@@ -511,7 +628,7 @@ function update(path: string, id: string, root: string, previous: Track | undefi
         }
         t.lastStep = step
       }
-      consume(t, rec, now, nextMail)
+      consume(t, rec, now, nextMail, nextReaction)
       t.offset = offset + end + 1
     }
     if (recover && !sleeping(t, now)) return
@@ -519,7 +636,7 @@ function update(path: string, id: string, root: string, previous: Track | undefi
   } finally { closeSync(fd) }
 }
 
-type Root = Pick<Track, 'id' | 'root' | 'latest' | 'mtime' | 'turn' | 'prompted' | 'doneAt' | 'activity' | 'agents' | 'mail' | 'active' | 'act' |
+type Root = Pick<Track, 'id' | 'root' | 'latest' | 'mtime' | 'turn' | 'prompted' | 'doneAt' | 'activity' | 'agents' | 'mail' | 'reactions' | 'active' | 'act' |
   'until' | 'task' | 'question' | 'computer' | 'compacted' | 'jobs' | 'shell' | 'spent' | 'sleep'>
 
 function crew(root: Root, children: Track[], now: number, limit: number) {
@@ -553,8 +670,6 @@ function select(all: Track[], options: WatchOptions, now: number, current: strin
     group.push(t)
     children.set(t.parent, group)
   }
-  // A parent waiting for a long job can fall outside the bounded file scan.
-  // Reconstruct only its desk from a fresh direct child, never its transcript.
   for (const [id, group] of children) {
     if (byId.has(id) || (options.session && options.session !== id)) continue
     const child = group.find(c => {
@@ -564,7 +679,7 @@ function select(all: Track[], options: WatchOptions, now: number, current: strin
     })
     if (!child) continue
     roots.push({
-      id, root: child.root, latest: 0, mtime: 0, turn: 0, activity: 0, agents: new Map(), mail: [],
+      id, root: child.root, latest: 0, mtime: 0, turn: 0, activity: 0, agents: new Map(), mail: [], reactions: [],
       active: true, act: 'team', until: 0, task: null, computer: 0,
     })
   }
@@ -595,8 +710,9 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
   const seenWorking = new Set<string>()
   const recentFinishes = new Map<string, { root: string; doneAt: number }>()
   let nextSeat = 0
-  let born = 0, mail = 0, lastScan = 0, lastFinishScan = 0, previous = '', current = ''
+  let born = 0, mail = 0, reaction = 0, lastScan = 0, lastFinishScan = 0, previous = '', current = ''
   const nextMail = () => ++mail
+  const nextReaction = () => ++reaction
   const number = (key: string) => {
     if (!ids.has(key)) {
       if (ids.size >= 512) ids.delete(ids.keys().next().value ?? '')
@@ -624,8 +740,6 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
         else { tracks.delete(path); metaByPath.delete(path) }
       }
     }
-    // Periodically discover finished conversations (up to 12 h) so unread dots
-    // survive worker restarts and older completions within the parallel-since window.
     if (options.parallel?.() && now - lastFinishScan >= FINISH_SCAN_MS) {
       lastFinishScan = now
       const finished = discover(roots, now - MAX_SLEEP).sort((a, b) => b.mtime - a.mtime).slice(0, MAX_ACTIVE)
@@ -644,16 +758,16 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
       const meta = metaByPath.get(path)
       if (!meta) { tracks.delete(path); continue }
       try {
-        const t = update(path, meta.id, meta.root, tracks.get(path), now, nextMail, limit)
+        const t = update(path, meta.id, meta.root, tracks.get(path), now, nextMail, nextReaction, limit)
         if (!t) { tracks.delete(path); continue }
         if (t.jobs) {
-          for (const [jobId, sinceJob] of t.jobs) {
-            if (now - sinceJob > limit) {
+          for (const [jobId, info] of t.jobs) {
+            if (now - info.since > limit) {
               t.jobs.delete(jobId)
               if (t.shell !== 'failed') t.shell = 'stopped'
             }
           }
-          if (!t.jobs.size) { delete t.jobs; delete t.shell }
+          if (!t.jobs.size) { delete t.jobs; delete t.shell; t.commandResults.resetBatch() }
         }
         if (t.shellUntil && now >= t.shellUntil) { delete t.shell; delete t.shellUntil }
         if (t.sleep && now >= t.sleep.until) delete t.sleep
@@ -668,12 +782,14 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
     const activity = ({ root, agents, rank }: ReturnType<typeof crew>): Doing => {
       let act = root.act
       if (root.until && now >= root.until) act = root.active ? 'think' : 'idle'
-      // Don't replay a finished response on first opening the companion.
       if (!previous && act === 'done') {
         root.until = now
         act = 'idle'
       }
-      if (!previous) root.mail = []
+      if (!previous) {
+        root.mail = []
+        root.reactions = []
+      }
       const helpers: number[] = []
       const tiny: { id: number; of: number }[] = []
       const cut: { id: number; how: Cut }[] = []
@@ -694,7 +810,9 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
       return {
         act, task: act === 'idle' || act === 'sleep' ? null : root.task, computer: root.computer, born,
         ...(isPersistent && { persistent: true }),
-        helpers: helpers.sort((a, b) => a - b), cut, tiny, mail: notes, isCompacted: root.compacted,
+        helpers: helpers.sort((a, b) => a - b), cut, tiny, mail: notes,
+        ...(root.reactions.length && { reactions: root.reactions }),
+        isCompacted: root.compacted,
         shell: root.jobs ? 'running' : root.shell, spent: act === 'spent' ? root.spent : undefined,
         ...(root.question && { question: true }),
       }
