@@ -31,7 +31,9 @@ export function terminal(style:Style,still:boolean,limit:number,crew:string|unde
     while(max>0&&columnsFor(max)>w)max--
     engine.limit=max
     engine.advance()
-    const title=labels[engine.live.doing.act]
+    const doing=engine.live.doing
+    const title=doing.act==='sleep' && !doing.persistent && doing.shell==='running'
+      ? 'Background task running' : labels[doing.act]
     const lines=rows(engine,style,plain)
     const margin=' '.repeat(Math.max(0,Math.floor((w-columnsFor(engine.room))/2)))
     const center=(s:string)=>' '.repeat(Math.max(0,Math.floor((w-s.length)/2)))+s

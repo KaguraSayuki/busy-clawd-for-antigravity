@@ -38,7 +38,7 @@ function running() {
 function launch() {
   if (mode !== 'session' && mode !== 'prompt') return
   if (process.env.SSH_CONNECTION || (os === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY)) return
-  if (os !== 'darwin' && os !== 'linux') return
+  if (os !== 'darwin' && os !== 'linux' && os !== 'win32') return
   if (mode === 'session') remove(paused)
   if (existsSync(paused) || running()) return
   const child = spawn(process.execPath, [file, 'worker'], {
@@ -72,24 +72,32 @@ function worker() {
   let display = 'starting', drawn = 0, mains = 0, halos = 0, latest = Date.now(), previous = ''
   let placement: string | undefined
   let send = (_doing: Doing) => {}
+  let retryStatus = false
   const report = () => {
     if (owner() !== process.pid) exit()
     const agents = state.desks?.reduce((n, d) => n + d.helpers.length, 0) ?? state.helpers.length
     const unread = state.desks?.filter(d => d.unread).length ?? 0
     const sleeping = state.desks?.filter(d => d.act === 'sleep').length ?? Number(state.act === 'sleep')
     const json = JSON.stringify({ pid: process.pid, display, act: state.act, agents, drawn, mains, halos, sleeping, unread, placement })
+    retryStatus = false
     if (previous === json) return
-    previous = json
-    const temp = status + '.tmp'
-    writeFileSync(temp, json, { mode: 0o600 })
-    renameSync(temp, status)
+    const temp = status + '.' + process.pid + '.tmp'
+    try {
+      writeFileSync(temp, json, { flag: 'wx', mode: 0o600 })
+      renameSync(temp, status)
+      previous = json
+    } catch {
+      remove(temp)
+      retryStatus = true
+    }
   }
   setInterval(() => {
     if (!existsSync(file) || owner() !== process.pid ||
         (!state.desks?.length && state.act !== 'sleep' && Date.now() - latest > 30 * 60_000)) exit()
+    if (retryStatus) report()
   }, 5_000)
   let pinned = false, parallel = false
-  const overlay = os === 'darwin' && process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY !== 'browser'
+  const overlay = (os === 'darwin' || os === 'win32') && process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY !== 'browser'
   watch({
     brains: brainRoots(process.env.ANTIGRAVITY_HOME),
     data,
@@ -107,7 +115,11 @@ function worker() {
     send = () => {}
     report()
     serveCrew(runtime, () => state, url => {
-      const [cmd, ...args] = os === 'darwin' ? ['/usr/bin/open', '-g', url] : ['xdg-open', url]
+      const [cmd, ...args] = os === 'darwin'
+        ? ['/usr/bin/open', '-g', url]
+        : os === 'win32'
+          ? ['cmd', '/c', 'start', '', url]
+          : ['xdg-open', url]
       const opener = spawn(cmd, args, { stdio: 'ignore', windowsHide: true })
       opener.on('error', exit)
       opener.on('exit', code => { if (code) exit() })
@@ -119,12 +131,69 @@ function worker() {
     if (ack.quit === true) quit()
     if (typeof ack.pin === 'boolean') pinned = ack.pin
     if (typeof ack.parallel === 'boolean') parallel = ack.parallel
-    if (ack.ready) { display = 'overlay' }
+    if (ack.ready === true) { display = 'overlay' }
     if (Number.isInteger(ack.helpers)) drawn = ack.helpers
     if (Number.isInteger(ack.mains)) mains = ack.mains
     if (Number.isInteger(ack.halos)) halos = ack.halos
     if (['hidden', 'permission', 'estimated', 'measured', 'holding', 'settings'].includes(ack.placement)) placement = ack.placement
     report()
+  }
+  if (os === 'win32') {
+    const winExe = join(runtime, 'BusyClawdForAntigravity.exe')
+    const isTest = process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_TEST === '1'
+    const winArgs = ['--plugin-bridge', '--runtime', runtime, '--data', data]
+    if (isTest) winArgs.push('--test')
+    const startHost = () => spawn(winExe, winArgs, {
+      cwd: runtime, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+    })
+    const unavailable = () => {
+      if (isTest) {
+        display = 'failed'
+        report()
+        return process.exit(1)
+      }
+      browser()
+    }
+    let child: ReturnType<typeof startHost>
+    try { child = startHost() } catch { return unavailable() }
+
+    let phase: 'starting' | 'ready' | 'fallback' = 'starting'
+    const killChild = () => {
+      try { child.kill() } catch { /* already exited */ }
+    }
+    const finish = () => {
+      if (phase === 'fallback') return
+      if (phase === 'ready') return exit()
+      phase = 'fallback'
+      clearTimeout(deadline)
+      process.off('exit', killChild)
+      killChild()
+      unavailable()
+    }
+    const deadline = setTimeout(finish, 20_000)
+    process.on('exit', killChild)
+    child.on('error', finish)
+    child.on('close', finish)
+    child.stdin.on('error', finish)
+    const lines = createInterface({ input: child.stdout })
+    lines.on('error', finish)
+    lines.on('line', line => {
+      if (phase === 'fallback') return
+      let ack
+      try { ack = JSON.parse(line) } catch { return }
+      if (ack?.ready === true) {
+        phase = 'ready'
+        clearTimeout(deadline)
+      }
+      acknowledge(ack)
+    })
+    send = d => {
+      if (phase === 'fallback') return
+      if (!child.stdin.writable) return finish()
+      try { child.stdin.write(JSON.stringify(d) + '\n') } catch { finish() }
+    }
+    send(state)
+    return
   }
   // LaunchServices gives the helper its own Accessibility identity. Exchange
   // the same JSON over a private, single-use Unix socket. No TCP listener.

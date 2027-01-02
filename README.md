@@ -10,7 +10,7 @@
   <a href="#install">安装</a> · <a href="#actions">动作图鉴</a> · <a href="DESKTOP.zh-CN.md">中文设置指南</a> · <a href="ADVANCED.md">English guide</a>
 </p>
 
-装上 **Busy Clawd for Antigravity**，Clawd 就会坐在 macOS 版 **Antigravity Desktop** 输入框上沿。一个对话在读代码，另一个在跑命令，两只 Clawd 就各忙各的。叫来子代理时，小助手也会搬着电脑加入；设了定时等待时，它会戴上银灰光环打盹。忙完后带着红点等你回来，全部清空后，桌边留下一只待机的 Clawd。
+装上 **Busy Clawd for Antigravity**，Clawd 就会坐在 macOS 与 Windows 版 **Antigravity Desktop** 输入框上沿。一个对话在读代码，另一个在跑命令，两只 Clawd 就各忙各的。叫来子代理时，小助手也会搬着电脑加入；设了定时等待时，它会戴上银灰光环打盹。忙完后带着红点等你回来，全部清空后，桌边留下一只待机的 Clawd。
 
 ![Clawd 从思考到执行命令、改代码、协同和完成的桌面浮窗演示](docs/turn.gif)
 
@@ -90,7 +90,7 @@
 
 本轮结束后，如果仍有后台任务在运行，Clawd 会在小终端旁打盹，不显示定时光环。收到新提示后会醒来，后台任务仍会继续。
 
-在 Mac 浮窗里，本轮结束且没有待处理的后台任务时，Clawd 通常会先庆祝约 4.4 秒，并留下未读红点。监听器只读查询本机 Antigravity 的已读与归档状态（`annotations/<uuid>.pbtxt` 中的 `last_user_view_time`、`marked_as_unread` 与 `archived`）：切去读完或归档对应对话后红点自动撤下，手动标记未读时红点也会重新出现（最多同时保留 6 个最近完成的未读对话；重启监听器时可恢复最近 12 小时内且晚于首次启用标记的未读提醒，不会重播庆祝）。如果对话完成时你一直停留在同一个对话窗口未切走，Antigravity 不会持续刷新 `last_user_view_time`，切出再切回该对话（或发送下一条消息）即可消除红点。所有工作结束且全部已读后，桌边留一只 Clawd 待机。
+在桌面浮窗里，本轮结束且没有待处理的后台任务时，Clawd 通常会先庆祝约 4.4 秒，并留下未读红点。监听器只读查询本机 Antigravity 的已读与归档状态（`annotations/<uuid>.pbtxt` 中的 `last_user_view_time`、`marked_as_unread` 与 `archived`）：切去读完或归档对应对话后红点自动撤下，手动标记未读时红点也会重新出现（最多同时保留 6 个最近完成的未读对话；重启监听器时可恢复最近 12 小时内且晚于首次启用标记的未读提醒，不会重播庆祝）。如果对话完成时你一直停留在同一个对话窗口未切走，Antigravity 不会持续刷新 `last_user_view_time`，切出再切回该对话（或发送下一条消息）即可消除红点。所有工作结束且全部已读后，桌边留一只 Clawd 待机。
 
 开启光环时，对话调用 `schedule` 进入 5 秒至 12 小时的定时等待，Clawd 头顶会亮起扁平银灰色莫比乌斯环并闭眼打盹。收到新消息、定时触发、中断、出错或开始新工作都会让它提前醒来。[查看状态静态对照](docs/halo-states.png)（本移植版仅在定时等待时显示银灰光环）。
 
@@ -159,7 +159,9 @@
 <a name="install"></a>
 ## 安装
 
-需要 **macOS 12+** 和 **Node.js 20+**（例如 `brew install node`；Antigravity 不自带 Node）。仓库已内置 Apple Silicon 和 Intel 双架构的 macOS 浮窗程序，无需安装 Xcode。
+- **macOS**：需要 **macOS 12+** 和 **Node.js 20+**（例如 `brew install node`；macOS 版 Antigravity 不自带 Node）。仓库已内置 Apple Silicon 和 Intel 双架构的 macOS 浮窗程序，无需安装 Xcode。
+- **Windows**：需要 **Windows 10 (1607+) / Windows 11 (x64)** 和 **Microsoft Edge WebView2 Runtime**（Windows 11 / Edge 已自带）。仓库已内置原生透明浮窗程序与钩子启动器，优先使用系统 Node.js 20+，未安装时自动回退至 Antigravity 内置 Electron Node 运行时（`ELECTRON_RUN_AS_NODE=1`），无需安装 Visual Studio；插件后台在缺少 WebView2 Runtime 时会自动回退到浏览器视图。
+- 仓库内置的 macOS / Windows 程序均由 GitHub Actions 从源码构建，并附带构建来源证明，可用 `gh attestation verify <文件路径> --repo KaguraSayuki/busy-clawd-for-antigravity` 校验（详见 [ADVANCED.md](ADVANCED.md)）。
 
 ```sh
 git clone https://github.com/KaguraSayuki/busy-clawd-for-antigravity
@@ -171,7 +173,7 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 2. 回到 Antigravity 开启一个新对话，桌宠会自动启动（如果新对话未拉起，重启一次 Antigravity 即可加载新钩子）。
 3. 想试试小助手，可以让 Antigravity 派两个子代理分别阅读 `README.md` 和 `tests/` 目录。
 
-插件读取 `~/.gemini/antigravity/brain/` 下的本地对话记录（同时兼容 `antigravity-ide` 与 `antigravity-cli`），并在并行模式下只读查询 `annotations/` 中的已读时间与未读标记。原始记录可能包含提示词、源码和命令输出；解析全程在本地完成，不向浮窗传递任何正文、标题、路径或对话 ID。可选的辅助功能权限仅用于精确贴靠输入框，详见[数据范围](DESKTOP.zh-CN.md#数据范围)。
+插件读取 `~/.gemini/antigravity/brain/` 下的本地对话记录（同时兼容 `antigravity-ide` 与 `antigravity-cli`），并在并行模式下只读查询 `annotations/` 中的已读时间与未读标记。原始记录可能包含提示词、源码和命令输出；解析全程在本地完成，不向浮窗传递任何正文、标题、路径或对话 ID。macOS 上可选的辅助功能权限仅用于精确贴靠输入框（Windows 通过 UI Automation 自动贴靠，无需额外授权），详见[数据范围](DESKTOP.zh-CN.md#数据范围)。
 
 <details>
 <summary>更新、停用与卸载</summary>
@@ -206,7 +208,7 @@ Do not grant macOS Accessibility permissions for me.
 
 </details>
 
-图形化 Linux 或设置 `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` 时使用浏览器里的小云，需要 Node.js 20+。终端版也保留小云。暂不支持 Windows。[其他平台与开发说明](ADVANCED.md)
+图形化 Linux 或设置 `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` 时使用浏览器里的小云，需要 Node.js 20+。终端版也保留小云。[其他平台与开发说明](ADVANCED.md)
 
 ## 来源与许可
 

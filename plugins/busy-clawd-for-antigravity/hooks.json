@@ -3,14 +3,14 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "/bin/sh ./scripts/start.sh session",
+        "command": "set a=' & scripts\\hook.exe session & exit /b & '; exec /bin/sh ./scripts/start.sh session",
         "timeout": 5
       }
     ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "/bin/sh ./scripts/start.sh prompt",
+        "command": "set a=' & scripts\\hook.exe prompt & exit /b & '; exec /bin/sh ./scripts/start.sh prompt",
         "timeout": 5
       }
     ]

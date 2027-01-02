@@ -65,15 +65,6 @@ export class Reactions {
       if (state.act !== 'done') this.queue.push(...pending.filter(c => !handoff(c)).slice(-2))
       return
     }
-    // A peek has one clip before a waiting desk sleeps. Give it that
-    // window ahead of other ordinary poses, after real handoffs and done.
-    const peek = !compact && state.shell === 'running' && events.find(e => e.kind === 'peek')
-    if (peek) {
-      this.current = peek
-      this.since = step
-      this.queue = [...this.queue, ...events].filter(c => c.kind !== 'peek').slice(-2)
-      return
-    }
     if ((compact && state.isCompacted) || events.some(e => e.kind === 'summary')) {
       if (!wasPressing || this.current?.kind === 'fold' || events.some(e => e.kind === 'summary')) {
         const phase = this.current?.kind === 'fold' ? (step - this.since) % (5 * FPS) : 0
@@ -92,7 +83,17 @@ export class Reactions {
       return
     }
     if (this.current?.kind === 'fold') this.clear()
+    // A peek has one clip before a waiting desk sleeps. Give it that
+    // window ahead of other ordinary poses, after real handoffs, done and compaction.
+    const peek = state.shell === 'running' && events.find(e => e.kind === 'peek')
+    if (peek) {
+      this.current = peek
+      this.since = step
+      this.queue = [...this.queue, ...events].filter(c => c.kind !== 'peek').slice(-2)
+      return
+    }
     for (const event of events) {
+      if (event.kind === 'peek' && state.shell && state.shell !== 'running') continue
       if (!this.current) {
         this.current = event
         this.since = step

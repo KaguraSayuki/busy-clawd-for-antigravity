@@ -645,7 +645,7 @@ function createCodexGuestWatcher(codexHome) {
 }
 
 // src/receipts.ts
-import { closeSync as closeSync3, constants as constants2, fstatSync as fstatSync3, lstatSync as lstatSync2, mkdirSync, openSync as openSync2, readSync as readSync2, writeFileSync } from "node:fs";
+import { closeSync as closeSync3, fstatSync as fstatSync3, lstatSync as lstatSync2, mkdirSync, readSync as readSync2, writeFileSync } from "node:fs";
 import { dirname, join as join3 } from "node:path";
 var MAX_BYTES = 64 * 1024;
 var CACHE_TTL = 700;
@@ -659,7 +659,7 @@ function receiptReader() {
     const path = join3(dirname(brainRoot), "annotations", id + ".pbtxt");
     const cached = cache.get(path);
     if (cached && now < cached.next) return cached.receipt;
-    const info = lstatSync2(path, { throwIfNoEntry: false });
+    const info = plainFile(dirname(brainRoot), path);
     if (!info?.isFile() || info.size > MAX_BYTES) {
       if (cache.size >= MAX_CACHE && !cached) cache.delete(cache.keys().next().value);
       cache.set(path, { next: now + CACHE_TTL, mtimeMs: 0, size: -1, receipt: void 0 });
@@ -672,7 +672,7 @@ function receiptReader() {
     let receipt;
     let fd;
     try {
-      fd = openSync2(path, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0) | constants2.O_NONBLOCK);
+      fd = openChecked(dirname(brainRoot), path);
       const stat = fstatSync3(fd);
       if (stat.isFile() && stat.size <= MAX_BYTES) {
         const buf = Buffer.allocUnsafe(stat.size);
@@ -696,7 +696,8 @@ function receiptReader() {
         }
       }
     } catch {
-      receipt = cached?.receipt;
+      if (cached) cached.next = now + CACHE_TTL;
+      return cached?.receipt;
     } finally {
       if (fd !== void 0) {
         try {
@@ -1072,6 +1073,7 @@ function consume(t, record, now, nextMail, nextReaction, limit, replayJob = fals
                   if (batch === "oops" || batch === "shield") react(batch, true, true);
                   delete t.jobs;
                   delete t.waitingOnJobs;
+                  delete t.peekUntil;
                   t.shellUntil = time + SHELL_RESULT_MS;
                 }
               }
@@ -1225,6 +1227,7 @@ function consume(t, record, now, nextMail, nextReaction, limit, replayJob = fals
           if (last) {
             delete t.jobs;
             delete t.waitingOnJobs;
+            delete t.peekUntil;
             t.shellUntil = time + SHELL_RESULT_MS;
           }
         }
@@ -1656,8 +1659,8 @@ function watch(options, emit) {
         t.reactions = t.reactions.filter((event) => {
           const check = checks.get(event.id);
           if (!check) return true;
-          if (!check.targets.some((c) => check.at - (c.activeAt ?? c.since) <= limit)) return false;
-          if (t.active && t.jobs?.size) t.peekUntil = Math.max(t.peekUntil ?? 0, now + CLIP_MS);
+          if (!t.jobs?.size || !check.targets.some((c) => check.at - (c.activeAt ?? c.since) <= limit)) return false;
+          if (t.active) t.peekUntil = Math.max(t.peekUntil ?? 0, now + CLIP_MS);
           return true;
         });
       }
@@ -1685,6 +1688,7 @@ function watch(options, emit) {
         if (!t.jobs.size) {
           delete t.jobs;
           delete t.waitingOnJobs;
+          delete t.peekUntil;
           t.commandResults.resetBatch();
           t.shellUntil = now + SHELL_RESULT_MS;
           if (!t.openCalls.length && !t.sleep && now - t.activity > limit) {
@@ -1934,7 +1938,7 @@ function running() {
 function launch() {
   if (mode !== "session" && mode !== "prompt") return;
   if (process.env.SSH_CONNECTION || os === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return;
-  if (os !== "darwin" && os !== "linux") return;
+  if (os !== "darwin" && os !== "linux" && os !== "win32") return;
   if (mode === "session") remove(paused);
   if (existsSync(paused) || running()) return;
   const child = spawn(process.execPath, [file, "worker"], {
@@ -1975,23 +1979,31 @@ function worker() {
   let placement;
   let send = (_doing) => {
   };
+  let retryStatus = false;
   const report = () => {
     if (owner() !== process.pid) exit();
     const agents = state.desks?.reduce((n, d) => n + d.helpers.length, 0) ?? state.helpers.length;
     const unread = state.desks?.filter((d) => d.unread).length ?? 0;
     const sleeping2 = state.desks?.filter((d) => d.act === "sleep").length ?? Number(state.act === "sleep");
     const json = JSON.stringify({ pid: process.pid, display, act: state.act, agents, drawn, mains, halos, sleeping: sleeping2, unread, placement });
+    retryStatus = false;
     if (previous === json) return;
-    previous = json;
-    const temp = status + ".tmp";
-    writeFileSync2(temp, json, { mode: 384 });
-    renameSync(temp, status);
+    const temp = status + "." + process.pid + ".tmp";
+    try {
+      writeFileSync2(temp, json, { flag: "wx", mode: 384 });
+      renameSync(temp, status);
+      previous = json;
+    } catch {
+      remove(temp);
+      retryStatus = true;
+    }
   };
   setInterval(() => {
     if (!existsSync(file) || owner() !== process.pid || !state.desks?.length && state.act !== "sleep" && Date.now() - latest > 30 * 6e4) exit();
+    if (retryStatus) report();
   }, 5e3);
   let pinned = false, parallel = false;
-  const overlay = os === "darwin" && process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY !== "browser";
+  const overlay = (os === "darwin" || os === "win32") && process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY !== "browser";
   watch({
     brains: brainRoots(process.env.ANTIGRAVITY_HOME),
     data,
@@ -2010,7 +2022,7 @@ function worker() {
     };
     report();
     serveCrew(runtime, () => state, (url) => {
-      const [cmd, ...args] = os === "darwin" ? ["/usr/bin/open", "-g", url] : ["xdg-open", url];
+      const [cmd, ...args] = os === "darwin" ? ["/usr/bin/open", "-g", url] : os === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
       const opener = spawn(cmd, args, { stdio: "ignore", windowsHide: true });
       opener.on("error", exit);
       opener.on("exit", (code) => {
@@ -2024,7 +2036,7 @@ function worker() {
     if (ack.quit === true) quit();
     if (typeof ack.pin === "boolean") pinned = ack.pin;
     if (typeof ack.parallel === "boolean") parallel = ack.parallel;
-    if (ack.ready) {
+    if (ack.ready === true) {
       display = "overlay";
     }
     if (Number.isInteger(ack.helpers)) drawn = ack.helpers;
@@ -2032,6 +2044,79 @@ function worker() {
     if (Number.isInteger(ack.halos)) halos = ack.halos;
     if (["hidden", "permission", "estimated", "measured", "holding", "settings"].includes(ack.placement)) placement = ack.placement;
     report();
+  }
+  if (os === "win32") {
+    const winExe = join6(runtime, "BusyClawdForAntigravity.exe");
+    const isTest = process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_TEST === "1";
+    const winArgs = ["--plugin-bridge", "--runtime", runtime, "--data", data];
+    if (isTest) winArgs.push("--test");
+    const startHost = () => spawn(winExe, winArgs, {
+      cwd: runtime,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "ignore"]
+    });
+    const unavailable = () => {
+      if (isTest) {
+        display = "failed";
+        report();
+        return process.exit(1);
+      }
+      browser();
+    };
+    let child;
+    try {
+      child = startHost();
+    } catch {
+      return unavailable();
+    }
+    let phase = "starting";
+    const killChild = () => {
+      try {
+        child.kill();
+      } catch {
+      }
+    };
+    const finish = () => {
+      if (phase === "fallback") return;
+      if (phase === "ready") return exit();
+      phase = "fallback";
+      clearTimeout(deadline);
+      process.off("exit", killChild);
+      killChild();
+      unavailable();
+    };
+    const deadline = setTimeout(finish, 2e4);
+    process.on("exit", killChild);
+    child.on("error", finish);
+    child.on("close", finish);
+    child.stdin.on("error", finish);
+    const lines = createInterface({ input: child.stdout });
+    lines.on("error", finish);
+    lines.on("line", (line) => {
+      if (phase === "fallback") return;
+      let ack;
+      try {
+        ack = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (ack?.ready === true) {
+        phase = "ready";
+        clearTimeout(deadline);
+      }
+      acknowledge(ack);
+    });
+    send = (d) => {
+      if (phase === "fallback") return;
+      if (!child.stdin.writable) return finish();
+      try {
+        child.stdin.write(JSON.stringify(d) + "\n");
+      } catch {
+        finish();
+      }
+    };
+    send(state);
+    return;
   }
   const channel = mkdtempSync("/private/tmp/busy-clawd-for-antigravity.");
   const address = join6(channel, "crew");

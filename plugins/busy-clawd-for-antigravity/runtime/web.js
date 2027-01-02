@@ -61,13 +61,6 @@
         if (state.act !== "done") this.queue.push(...pending.filter((c) => !handoff(c)).slice(-2));
         return;
       }
-      const peek = !compact && state.shell === "running" && events.find((e) => e.kind === "peek");
-      if (peek) {
-        this.current = peek;
-        this.since = step3;
-        this.queue = [...this.queue, ...events].filter((c) => c.kind !== "peek").slice(-2);
-        return;
-      }
       if (compact && state.isCompacted || events.some((e) => e.kind === "summary")) {
         if (!wasPressing || this.current?.kind === "fold" || events.some((e) => e.kind === "summary")) {
           const phase = this.current?.kind === "fold" ? (step3 - this.since) % (5 * FPS) : 0;
@@ -86,7 +79,15 @@
         return;
       }
       if (this.current?.kind === "fold") this.clear();
+      const peek = state.shell === "running" && events.find((e) => e.kind === "peek");
+      if (peek) {
+        this.current = peek;
+        this.since = step3;
+        this.queue = [...this.queue, ...events].filter((c) => c.kind !== "peek").slice(-2);
+        return;
+      }
       for (const event of events) {
+        if (event.kind === "peek" && state.shell && state.shell !== "running") continue;
         if (!this.current) {
           this.current = event;
           this.since = step3;

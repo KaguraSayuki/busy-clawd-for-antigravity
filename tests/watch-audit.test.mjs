@@ -33,7 +33,10 @@ function env(t) {
   const links=[]
   const link = (target,p,type='junction') => { fs.symlinkSync(target,p,type); links.push([p,type]) }
   t.after(()=>{
-    for (const [p,kind] of links.reverse()) kind==='junction' ? fs.rmdirSync(p) : fs.unlinkSync(p)
+    for (const [p,kind] of links.reverse()) {
+      if (process.platform === 'win32' && kind === 'junction') fs.rmdirSync(p)
+      else fs.unlinkSync(p)
+    }
     fs.rmSync(root,{recursive:true,force:true})
   })
   const w=createCodexGuestWatcher(home)

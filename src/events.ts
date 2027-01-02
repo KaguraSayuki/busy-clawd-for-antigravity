@@ -414,6 +414,7 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number, 
                   if (batch === 'oops' || batch === 'shield') react(batch, true, true)
                   delete t.jobs
                   delete t.waitingOnJobs
+                  delete t.peekUntil
                   t.shellUntil = time + SHELL_RESULT_MS
                 }
               }
@@ -577,6 +578,7 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number, 
           if (last) {
             delete t.jobs
             delete t.waitingOnJobs
+            delete t.peekUntil
             t.shellUntil = time + SHELL_RESULT_MS
           }
         }
@@ -1016,8 +1018,8 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
         t.reactions = t.reactions.filter(event => {
           const check = checks.get(event.id)
           if (!check) return true
-          if (!check.targets.some(c => check.at - (c.activeAt ?? c.since) <= limit)) return false
-          if (t.active && t.jobs?.size) t.peekUntil = Math.max(t.peekUntil ?? 0, now + CLIP_MS)
+          if (!t.jobs?.size || !check.targets.some(c => check.at - (c.activeAt ?? c.since) <= limit)) return false
+          if (t.active) t.peekUntil = Math.max(t.peekUntil ?? 0, now + CLIP_MS)
           return true
         })
       }
@@ -1047,6 +1049,7 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
         if (!t.jobs.size) {
           delete t.jobs
           delete t.waitingOnJobs
+          delete t.peekUntil
           t.commandResults.resetBatch()
           t.shellUntil = now + SHELL_RESULT_MS
           if (!t.openCalls.length && !t.sleep && now - t.activity > limit) {
