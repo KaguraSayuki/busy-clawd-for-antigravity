@@ -4,7 +4,9 @@ Chinese setup guide: [DESKTOP.zh-CN.md](DESKTOP.zh-CN.md) · Overview: [README.m
 
 ## Install, Update & Uninstall
 
-**Requirements:** macOS 12+ and Node.js 20+ (e.g. `brew install node`; Antigravity does not bundle Node). The repository ships a prebuilt universal (`arm64` + `x86_64`) macOS app bundle, so Xcode is not required for installation.
+**Requirements:**
+- **macOS 12+** and **Node.js 20+** (e.g. `brew install node`; macOS Antigravity does not bundle Node). The repository ships a prebuilt universal (`arm64` + `x86_64`) macOS app bundle, so Xcode is not required for installation.
+- **Windows 10/11 (x64)** with **Microsoft Edge WebView2 Runtime** (preinstalled on Windows 11 / Edge). The repository ships a prebuilt native WebView2 transparent overlay (`BusyClawdForAntigravity.exe`) and fast hook launcher (`hook.exe`) that uses Antigravity's bundled Electron Node runtime (`ELECTRON_RUN_AS_NODE=1`) or system `node.exe`, so neither Visual Studio nor a separate Node.js install is required.
 
 ```sh
 git clone https://github.com/KaguraSayuki/busy-clawd-for-antigravity
@@ -30,10 +32,10 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 ## How It Works
 
 1. **Lifecycle Hooks (`plugins/busy-clawd-for-antigravity/hooks.json`):**
-   - `SessionStart` runs `/bin/sh ./scripts/start.sh session`, which clears any `paused` marker and launches the detached Node watcher if not already running.
-   - `PreInvocation` runs `/bin/sh ./scripts/start.sh prompt`. Because `PreInvocation` fires synchronously before every model call, `start.sh` takes a fast shell path: if `paused` exists or `crew.pid` refers to a live process, it prints `{}` and exits immediately without invoking Node.
+   - `SessionStart` and `PreInvocation` use a zero-quote cross-platform command (`set a=' & scripts\hook.exe <mode> & exit /b & '; exec /bin/sh ./scripts/start.sh <mode>`).
+   - On macOS/Linux (`sh -c`), `set` consumes the single-quoted Windows branch as a no-op and `exec`s `/bin/sh ./scripts/start.sh` (fast shell path checking `paused` and `crew.pid`, Node lookup across Homebrew/system/`PATH`/Volta/fnm/mise/asdf/NVM).
+   - On Windows (`cmd /c`), `scripts\hook.exe` runs directly (fast native launcher checking `paused` and `crew.pid`, spawning the detached Node worker with `CREATE_BREAKAWAY_FROM_JOB` and `bInheritHandles=false`, using `BUSY_CLAWD_NODE`, Antigravity's `ELECTRON_RUN_AS_NODE=1`, or system `node.exe`) and `exit /b` terminates before the Unix branch.
    - Hooks never read stdin (which contains the user's prompt) and always emit `{}` on stdout to satisfy Antigravity's strict protojson parser.
-   - Node lookup order in `start.sh`: `/opt/homebrew/bin/node`, `/usr/local/bin/node`, `/usr/bin/node`, `command -v node`, then version managers (Volta, fnm, mise, asdf, and `$NVM_DIR` for Node 20+).
 
 2. **Transcript Watcher (`src/events.ts`, `src/plugin.ts`):**
    - Polls local Antigravity transcripts every ~350 ms (directory scan every ~1.75 s) across `~/.gemini/antigravity/brain`, `~/.gemini/antigravity-ide/brain`, and `~/.gemini/antigravity-cli/brain` (or only `$ANTIGRAVITY_HOME/brain` when `ANTIGRAVITY_HOME` is set).
@@ -42,10 +44,9 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
    - On graphical Linux or when `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` is set, serves a localhost browser view (`127.0.0.1` random port + random UUID path prefix).
    - Exits automatically after 30 minutes with no active/unread desks and no active sleep timer.
 
-3. **Native macOS Host (`native/BusyClawdForAntigravity.swift`, `native/Composer.swift`):**
-   - Accessory (`LSUIElement`) transparent `NSPanel` + `WKWebView` targeting bundle identifiers `com.google.antigravity` and `com.google.GeminiMacOS` (`Gemini.app`).
-   - Hides when Antigravity is not frontmost or across Space transitions.
-   - Sets `AXManualAccessibility` on Antigravity to probe the Electron accessibility tree for composer role, hierarchy, and screen bounds (optional Accessibility permission; falls back to window-based estimates when unavailable). Never reads text values, titles, or screenshots and never synthesizes input.
+3. **Native Hosts:**
+   - **macOS (`native/BusyClawdForAntigravity.swift`, `native/Composer.swift`)**: Accessory (`LSUIElement`) transparent `NSPanel` + `WKWebView` targeting `com.google.antigravity` and `com.google.GeminiMacOS` (`Gemini.app`), using `AXManualAccessibility` for optional real-time composer bounds.
+   - **Windows (`native-win/Program.cs`, `native-win/Composer.cs`, `native-win/Hook.cs`, `native-win/app.manifest`)**: Per-Monitor DPI v2 transparent `WS_EX_LAYERED` + DWM glass (`DwmExtendFrameIntoClientArea(-1)`) WinForms + Microsoft Edge WebView2 overlay targeting `Antigravity.exe` / `Gemini.exe`. Bridges `window.webkit.messageHandlers.busy` to WebView2 `postMessage` over an in-process virtual host (`https://busy-clawd.local`, zero TCP port), exchanges anonymous `Doing` frames over stdin/stdout pipes with `live.mjs`, toggles `WS_EX_TRANSPARENT` dynamically outside hitboxes, and probes composer geometry via Windows UI Automation (geometry & control type only — never reads text or titles).
 
 ## Event → Pose Mapping
 
@@ -110,6 +111,8 @@ node dist/cli.mjs preview
 - `src/cli.ts` — Standalone CLI entry (`desktop`, `terminal`, `preview`).
 - `src/web.ts`, `src/engine.ts`, `src/stage.ts`, `src/desktop-art.ts`, `src/reactions.ts`, `src/command-art.ts`, `src/press-art.ts`, `src/agy-art.ts`, `src/halo.ts`, `src/zh.ts`, `src/art/*` — Pixel-art engine, reaction animations (command, press compaction, and 6 Antigravity-exclusive scenes), composer multi-desk layout, wardrobe, crews, schedule, and Chinese localization.
 - `native/BusyClawdForAntigravity.swift`, `native/Composer.swift`, `native/Info.plist` — macOS floating overlay and Accessibility composer probe.
+- `native-win/Program.cs`, `native-win/Composer.cs`, `native-win/Hook.cs`, `native-win/app.manifest` — Windows WebView2 transparent overlay, UI Automation composer probe, and fast hook launcher.
+- `scripts/build-win.ps1` — Builds Windows binaries using built-in `.NET Framework 4.x` `csc.exe` (no Visual Studio or .NET SDK required).
 - `plugins/busy-clawd-for-antigravity/` — Self-contained Antigravity plugin (`plugin.json`, `hooks.json`, `scripts/start.sh`, `skills/`, `assets/`, `runtime/`).
 - `vendor/busy-clawd/` — Upstream Clawd pixel-art renderer and license.
 
@@ -129,6 +132,13 @@ Inspect live emissions against your real local brain directories (~5 s):
 
 ```sh
 node scripts/live-check.mjs
+```
+
+Run the native Windows WebView2 & `Composer` geometry smoke test (headless, touches no user prefs):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1
+& "plugins/busy-clawd-for-antigravity/runtime/BusyClawdForAntigravity.exe" --smoke-test
 ```
 
 Run the native macOS WebKit & `Composer` geometry smoke test (headless, touches no user prefs):

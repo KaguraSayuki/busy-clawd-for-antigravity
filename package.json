@@ -1,7 +1,7 @@
 {
   "name": "busy-clawd-for-antigravity",
   "version": "0.2.0",
-  "description": "Busy Clawd for Antigravity brings a pixel companion to each local macOS Antigravity conversation, with a browser fallback and terminal view.",
+  "description": "Busy Clawd for Antigravity brings a pixel companion to each local macOS and Windows Antigravity conversation, with a browser fallback and terminal view.",
   "license": "MIT",
   "type": "module",
   "repository": "github:KaguraSayuki/busy-clawd-for-antigravity",
@@ -14,6 +14,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "build:mac": "sh scripts/build-mac.sh",
+    "build:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-win.ps1",
     "check": "tsc --noEmit",
     "test": "node --import tsx --test tests/*.test.ts",
     "start": "node dist/cli.mjs",
@@ -28,6 +29,7 @@
     "dist/*.css",
     "dist/*.svg",
     "native",
+    "native-win",
     "plugins/busy-clawd-for-antigravity",
     "LICENSE"
   ],

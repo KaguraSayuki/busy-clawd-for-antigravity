@@ -38,7 +38,7 @@ function running() {
 function launch() {
   if (mode !== 'session' && mode !== 'prompt') return
   if (process.env.SSH_CONNECTION || (os === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY)) return
-  if (os !== 'darwin' && os !== 'linux') return
+  if (os !== 'darwin' && os !== 'linux' && os !== 'win32') return
   if (mode === 'session') remove(paused)
   if (existsSync(paused) || running()) return
   const child = spawn(process.execPath, [file, 'worker'], {
@@ -81,15 +81,19 @@ function worker() {
     if (previous === json) return
     previous = json
     const temp = status + '.tmp'
-    writeFileSync(temp, json, { mode: 0o600 })
-    renameSync(temp, status)
+    try {
+      writeFileSync(temp, json, { mode: 0o600 })
+      renameSync(temp, status)
+    } catch {
+      try { writeFileSync(status, json, { mode: 0o600 }) } catch { /* ignore transient lock */ }
+    }
   }
   setInterval(() => {
     if (!existsSync(file) || owner() !== process.pid ||
         (!state.desks?.length && state.act !== 'sleep' && Date.now() - latest > 30 * 60_000)) exit()
   }, 5_000)
   let pinned = false, parallel = false
-  const overlay = os === 'darwin' && process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY !== 'browser'
+  const overlay = (os === 'darwin' || os === 'win32') && process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY !== 'browser'
   watch({
     brains: brainRoots(process.env.ANTIGRAVITY_HOME),
     data,
@@ -107,7 +111,11 @@ function worker() {
     send = () => {}
     report()
     serveCrew(runtime, () => state, url => {
-      const [cmd, ...args] = os === 'darwin' ? ['/usr/bin/open', '-g', url] : ['xdg-open', url]
+      const [cmd, ...args] = os === 'darwin'
+        ? ['/usr/bin/open', '-g', url]
+        : os === 'win32'
+          ? ['cmd', '/c', 'start', '', url]
+          : ['xdg-open', url]
       const opener = spawn(cmd, args, { stdio: 'ignore', windowsHide: true })
       opener.on('error', exit)
       opener.on('exit', code => { if (code) exit() })
@@ -125,6 +133,37 @@ function worker() {
     if (Number.isInteger(ack.halos)) halos = ack.halos
     if (['hidden', 'permission', 'estimated', 'measured', 'holding', 'settings'].includes(ack.placement)) placement = ack.placement
     report()
+  }
+  if (os === 'win32') {
+    const winExe = join(runtime, 'BusyClawdForAntigravity.exe')
+    const winArgs = ['--plugin-bridge', '--runtime', runtime, '--data', data]
+    if (process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_TEST === '1') winArgs.push('--test')
+    const child = spawn(winExe, winArgs, {
+      cwd: runtime,
+      stdio: ['pipe', 'pipe', 'ignore'],
+    })
+    const winTimeout = setTimeout(() => {
+      try { child.kill() } catch { /* already exited */ }
+      exit()
+    }, 20_000)
+    process.on('exit', () => {
+      try { child.kill() } catch { /* already exited */ }
+    })
+    child.on('error', exit)
+    child.on('close', exit)
+    createInterface({ input: child.stdout }).on('line', line => {
+      let ack
+      try { ack = JSON.parse(line) } catch { return }
+      if (ack?.ready) clearTimeout(winTimeout)
+      acknowledge(ack)
+    })
+    send = d => {
+      if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+        try { child.stdin.write(JSON.stringify(d) + '\n') } catch { /* closing */ }
+      }
+    }
+    send(state)
+    return
   }
   // LaunchServices gives the helper its own Accessibility identity. Exchange
   // the same JSON over a private, single-use Unix socket. No TCP listener.

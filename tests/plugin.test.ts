@@ -29,7 +29,7 @@ test('the plugin ships a valid Antigravity manifest and root hooks.json', () => 
   for (const [event, mode] of [['SessionStart', 'session'], ['PreInvocation', 'prompt']] as const) {
     const handler = named[event][0]
     assert.equal(handler.type, 'command')
-    assert.equal(handler.command, '/bin/sh ./scripts/start.sh ' + mode)
+    assert.equal(handler.command, `set a=' & scripts\\hook.exe ${mode} & exit /b & '; exec /bin/sh ./scripts/start.sh ${mode}`)
     assert.ok(handler.timeout <= 5)
   }
   const guide = readFileSync('README.md', 'utf8')
@@ -38,7 +38,7 @@ test('the plugin ships a valid Antigravity manifest and root hooks.json', () => 
   }
 })
 
-test('the plugin ships the renderer, watcher and both Mac slices without package installation', () => {
+test('the plugin ships the renderer, watcher, macOS universal slices and Windows WebView2 host', () => {
   for (const name of [
     'index.html',
     'style.css',
@@ -46,6 +46,11 @@ test('the plugin ships the renderer, watcher and both Mac slices without package
     'mark.svg',
     'live.mjs',
     'Busy Clawd for Antigravity.app/Contents/Info.plist',
+    'BusyClawdForAntigravity.exe',
+    'Microsoft.Web.WebView2.Core.dll',
+    'Microsoft.Web.WebView2.WinForms.dll',
+    'WebView2Loader.dll',
+    'WebView2-LICENSE.txt',
   ]) {
     assert.ok(statSync(join(root, 'runtime', name)).size > 0)
   }
@@ -53,12 +58,19 @@ test('the plugin ships the renderer, watcher and both Mac slices without package
   assert.equal(host.readUInt32BE(0), 0xcafebabe)
   assert.equal(host.readUInt32BE(4), 2)
   assert.deepEqual([host.readUInt32BE(8), host.readUInt32BE(28)].sort(), [0x1000007, 0x100000c].sort())
+
+  // Windows PE binaries (MZ header).
+  for (const rel of ['runtime/BusyClawdForAntigravity.exe', 'scripts/hook.exe']) {
+    const pe = readFileSync(join(root, rel))
+    assert.equal(pe.subarray(0, 2).toString('ascii'), 'MZ', rel + ' missing PE MZ header')
+  }
 })
 
-test('start.sh outputs exact {} and skips display in remote shells', () => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'bcfa-plugin-test-'))
+test('hooks command outputs exact {} and skips display in remote shells on Windows', { skip: process.platform !== 'win32' }, () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bcfa-win-plugin-test-'))
   try {
-    const r = spawnSync('/bin/sh', ['./scripts/start.sh', 'prompt'], {
+    const hookCmd = json(join(root, 'hooks.json'))['busy-clawd-for-antigravity'].PreInvocation[0].command
+    const r = spawnSync('cmd', ['/c', hookCmd], {
       cwd: root,
       env: {
         ...process.env,
@@ -81,7 +93,39 @@ test('start.sh outputs exact {} and skips display in remote shells', () => {
   }
 })
 
-test('start.sh resolves NVM Node 20+ when PATH omits node and skips Node < 20', () => {
+test('start.sh and hooks command output exact {} and skip display in remote shells', { skip: process.platform === 'win32' }, () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bcfa-plugin-test-'))
+  try {
+    const hookCmd = json(join(root, 'hooks.json'))['busy-clawd-for-antigravity'].PreInvocation[0].command
+    for (const [cmd, args] of [
+      ['/bin/sh', ['./scripts/start.sh', 'prompt']],
+      ['/bin/sh', ['-c', hookCmd]],
+    ] as const) {
+      const r = spawnSync(cmd, [...args], {
+        cwd: root,
+        env: {
+          ...process.env,
+          PLUGIN_ROOT: root,
+          PLUGIN_DATA: dataDir,
+          SSH_CONNECTION: 'remote',
+          ANTIGRAVITY_HOME: join(dataDir, 'never-created'),
+        },
+        input: '{"lastUserInput":"private secret prompt"}',
+        encoding: 'utf8',
+        timeout: 5000,
+      })
+      assert.equal(r.status, 0)
+      assert.equal(r.stdout.trim(), '{}')
+      assert.equal(r.stderr, '')
+      assert.equal(existsSync(join(dataDir, 'never-created')), false)
+      assert.equal(existsSync(join(dataDir, 'crew.pid')), false)
+    }
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
+test('start.sh resolves NVM Node 20+ when PATH omits node and skips Node < 20', { skip: process.platform === 'win32' }, () => {
   const tmp = mkdtempSync(join(tmpdir(), 'bcfa-nvm-test-'))
   try {
     const dataDir = join(tmp, 'data')

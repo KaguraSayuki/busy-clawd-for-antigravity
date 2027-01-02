@@ -10,7 +10,7 @@
   <a href="#install">安装</a> · <a href="#actions">动作图鉴</a> · <a href="DESKTOP.zh-CN.md">中文设置指南</a> · <a href="ADVANCED.md">English guide</a>
 </p>
 
-装上 **Busy Clawd for Antigravity**，Clawd 就会坐在 macOS 版 **Antigravity Desktop** 输入框上沿。一个对话在读代码，另一个在跑命令，两只 Clawd 就各忙各的。叫来子代理时，小助手也会搬着电脑加入；设了定时等待时，它会戴上银灰光环打盹。忙完后带着红点等你回来，全部清空后，桌边留下一只待机的 Clawd。
+装上 **Busy Clawd for Antigravity**，Clawd 就会坐在 macOS 与 Windows 版 **Antigravity Desktop** 输入框上沿。一个对话在读代码，另一个在跑命令，两只 Clawd 就各忙各的。叫来子代理时，小助手也会搬着电脑加入；设了定时等待时，它会戴上银灰光环打盹。忙完后带着红点等你回来，全部清空后，桌边留下一只待机的 Clawd。
 
 ![Clawd 从思考到执行命令、改代码、协同和完成的桌面浮窗演示](docs/turn.gif)
 
@@ -150,7 +150,8 @@
 <a name="install"></a>
 ## 安装
 
-需要 **macOS 12+** 和 **Node.js 20+**（例如 `brew install node`；Antigravity 不自带 Node）。仓库已内置 Apple Silicon 和 Intel 双架构的 macOS 浮窗程序，无需安装 Xcode。
+- **macOS**：需要 **macOS 12+** 和 **Node.js 20+**（例如 `brew install node`；macOS 版 Antigravity 不自带 Node）。仓库已内置 Apple Silicon 和 Intel 双架构的 macOS 浮窗程序，无需安装 Xcode。
+- **Windows**：需要 **Windows 10/11 (x64)** 和 **Microsoft Edge WebView2 Runtime**（Windows 11 / Edge 已自带）。仓库已内置原生透明浮窗程序与钩子启动器，默认复用 Antigravity 内置的 Node 运行时（`ELECTRON_RUN_AS_NODE=1`），无需单独安装 Node.js 或 Visual Studio。
 
 ```sh
 git clone https://github.com/KaguraSayuki/busy-clawd-for-antigravity
@@ -197,7 +198,7 @@ Do not grant macOS Accessibility permissions for me.
 
 </details>
 
-图形化 Linux 或设置 `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` 时使用浏览器里的小云，需要 Node.js 20+。终端版也保留小云。暂不支持 Windows。[其他平台与开发说明](ADVANCED.md)
+图形化 Linux 或设置 `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` 时使用浏览器里的小云，需要 Node.js 20+。终端版也保留小云。[其他平台与开发说明](ADVANCED.md)
 
 ## 来源与许可
 

@@ -1,6 +1,6 @@
 # Busy Clawd for Antigravity 中文设置指南
 
-[KaguraSayuki/busy-clawd-for-antigravity](https://github.com/KaguraSayuki/busy-clawd-for-antigravity) 是 [busy-clawd-for-codex](https://github.com/KaguraSayuki/busy-clawd-for-codex) 面向 macOS 版 **Antigravity Desktop**（`com.google.antigravity` 与 `com.google.GeminiMacOS` / `Gemini.app`）的移植版，像素造型与动作来自 [samyin999 的 Busy Clawd](vendor/busy-clawd/README.md)。Mac 浮窗默认使用 Clawd，终端与本地浏览器回退视图使用小云。
+[KaguraSayuki/busy-clawd-for-antigravity](https://github.com/KaguraSayuki/busy-clawd-for-antigravity) 是 [busy-clawd-for-codex](https://github.com/KaguraSayuki/busy-clawd-for-codex) 面向 macOS 与 Windows 版 **Antigravity Desktop**（macOS `com.google.antigravity` / `com.google.GeminiMacOS` 与 Windows `Antigravity.exe`）的移植版，像素造型与动作来自 [samyin999 的 Busy Clawd](vendor/busy-clawd/README.md)。桌面浮窗默认使用 Clawd，终端与本地浏览器回退视图使用小云。
 
 ![Clawd 的状态与光环对照](docs/halo-states.png)
 
@@ -8,7 +8,8 @@
 
 ## 安装
 
-需要 **macOS 12+** 和 **Node.js 20+**（例如通过 Homebrew 安装 `brew install node`，也支持 NVM / Volta / fnm / mise / asdf）。Antigravity 应用本身不内置 Node，启动脚本会依次查找 `/opt/homebrew/bin/node`、`/usr/local/bin/node`、`/usr/bin/node`、`PATH` 以及常见版本管理器目录。仓库已预编译 Apple Silicon 与 Intel 双架构的 macOS 浮窗程序，安装插件时无需 Xcode 或 npm。
+- **macOS**：需要 **macOS 12+** 和 **Node.js 20+**（例如通过 Homebrew 安装 `brew install node`，也支持 NVM / Volta / fnm / mise / asdf）。macOS 版 Antigravity 应用本身不内置 Node，启动脚本会依次查找 `/opt/homebrew/bin/node`、`/usr/local/bin/node`、`/usr/bin/node`、`PATH` 以及常见版本管理器目录。仓库已预编译 Apple Silicon 与 Intel 双架构的 macOS 浮窗程序，安装插件时无需 Xcode 或 npm。
+- **Windows**：需要 **Windows 10/11 (x64)** 与 **Microsoft Edge WebView2 Runtime**（Windows 11 和 Edge 均自带）。仓库已预编译原生透明浮窗程序 `BusyClawdForAntigravity.exe` 与快速钩子启动器 `hook.exe`；启动器优先复用 Antigravity 内置 Electron Node 运行时（`ELECTRON_RUN_AS_NODE=1`，也支持系统 `node.exe` 或 `BUSY_CLAWD_NODE`），无需额外安装 Node.js 或 Visual Studio。Windows 版通过 UI Automation 实时定位输入框，无需单独授予系统辅助功能权限，系统托盘图标和右键菜单还提供垂直位置微调与「切到其他窗口时保持显示」选项。
 
 ```sh
 git clone https://github.com/KaguraSayuki/busy-clawd-for-antigravity
@@ -118,7 +119,7 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 1. **按已完成步骤刷新**：Antigravity 会在每个步骤完成后追加写入 `transcript.jsonl`，因此单次长时间思考或文本生成期间，桌宠会停留在 `ponder` / `think` 姿态直到该步骤落盘。
 2. **停留在当前对话时的红点刷新时机**：实测 Antigravity 在切换进入对话时刷新 `annotations/<uuid>.pbtxt` 的 `last_user_view_time`，但若你一直停留在同一个对话窗口未切走，该时间戳不会随新回复持续推进；因此当前正在浏览的对话完成后若出现红点，切出再切回该对话（或继续发下一条消息）即可清除。
 3. **未授权时的位置估算**：问答卡与默认窗口估算沿用通用居中输入框几何参数；非标准侧栏宽度、多行输入或缩放比例下可能存在偏移，建议开启辅助功能权限获得实时贴靠。
-4. **平台范围**：仅提供 macOS 原生浮窗（以及 Linux 浏览器回退与终端模式），不包含 Windows 浮窗和独立宠物包，也不追踪无本地 `transcript.jsonl` 的云端/远端会话。
+4. **平台范围**：支持 macOS 与 Windows 原生浮窗（以及 Linux 浏览器回退与终端模式），不包含独立宠物包，也不追踪无本地 `transcript.jsonl` 的云端/远端会话。
 
 ## 从本地源码更新
 

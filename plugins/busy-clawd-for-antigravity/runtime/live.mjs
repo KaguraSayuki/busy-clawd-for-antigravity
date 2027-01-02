@@ -76,7 +76,7 @@ function receiptReader() {
     let receipt;
     let fd;
     try {
-      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK);
+      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       const stat = fstatSync(fd);
       if (stat.isFile() && stat.size <= MAX_BYTES) {
         const buf = Buffer.allocUnsafe(stat.size);
@@ -556,7 +556,7 @@ function lastFinish(path, mtime, size, cache) {
   let doneAt;
   let fd;
   try {
-    fd = openSync2(path, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0) | constants2.O_NONBLOCK);
+    fd = openSync2(path, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0) | (constants2.O_NONBLOCK ?? 0));
     const stat = fstatSync2(fd);
     const readChunk = (offset, max) => {
       const len = Math.max(0, Math.min(max, stat.size - offset));
@@ -622,7 +622,7 @@ function update(path, id, root, previous, now, nextMail, nextReaction, limit) {
   const recover = !previous && old;
   if (old && previous && !(previous.inode === info.ino && pending(previous, now) && fresh(previous, now, limit))) return;
   if (previous && previous.size === info.size && previous.inode === info.ino && previous.mtime === info.mtimeMs) return previous;
-  const fd = openSync2(path, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0) | constants2.O_NONBLOCK);
+  const fd = openSync2(path, constants2.O_RDONLY | (constants2.O_NOFOLLOW ?? 0) | (constants2.O_NONBLOCK ?? 0));
   try {
     const { size, mtimeMs: mtime, ino: inode } = fstatSync2(fd);
     const chunk = (offset2, max = TAIL) => {
@@ -1055,7 +1055,7 @@ function running() {
 function launch() {
   if (mode !== "session" && mode !== "prompt") return;
   if (process.env.SSH_CONNECTION || os === "linux" && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) return;
-  if (os !== "darwin" && os !== "linux") return;
+  if (os !== "darwin" && os !== "linux" && os !== "win32") return;
   if (mode === "session") remove(paused);
   if (existsSync(paused) || running()) return;
   const child = spawn(process.execPath, [file, "worker"], {
@@ -1105,14 +1105,21 @@ function worker() {
     if (previous === json) return;
     previous = json;
     const temp = status + ".tmp";
-    writeFileSync2(temp, json, { mode: 384 });
-    renameSync(temp, status);
+    try {
+      writeFileSync2(temp, json, { mode: 384 });
+      renameSync(temp, status);
+    } catch {
+      try {
+        writeFileSync2(status, json, { mode: 384 });
+      } catch {
+      }
+    }
   };
   setInterval(() => {
     if (!existsSync(file) || owner() !== process.pid || !state.desks?.length && state.act !== "sleep" && Date.now() - latest > 30 * 6e4) exit();
   }, 5e3);
   let pinned = false, parallel = false;
-  const overlay = os === "darwin" && process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY !== "browser";
+  const overlay = (os === "darwin" || os === "win32") && process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY !== "browser";
   watch({
     brains: brainRoots(process.env.ANTIGRAVITY_HOME),
     data,
@@ -1131,7 +1138,7 @@ function worker() {
     };
     report();
     serveCrew(runtime, () => state, (url) => {
-      const [cmd, ...args] = os === "darwin" ? ["/usr/bin/open", "-g", url] : ["xdg-open", url];
+      const [cmd, ...args] = os === "darwin" ? ["/usr/bin/open", "-g", url] : os === "win32" ? ["cmd", "/c", "start", "", url] : ["xdg-open", url];
       const opener = spawn(cmd, args, { stdio: "ignore", windowsHide: true });
       opener.on("error", exit);
       opener.on("exit", (code) => {
@@ -1153,6 +1160,50 @@ function worker() {
     if (Number.isInteger(ack.halos)) halos = ack.halos;
     if (["hidden", "permission", "estimated", "measured", "holding", "settings"].includes(ack.placement)) placement = ack.placement;
     report();
+  }
+  if (os === "win32") {
+    const winExe = join4(runtime, "BusyClawdForAntigravity.exe");
+    const winArgs = ["--plugin-bridge", "--runtime", runtime, "--data", data];
+    if (process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_TEST === "1") winArgs.push("--test");
+    const child = spawn(winExe, winArgs, {
+      cwd: runtime,
+      stdio: ["pipe", "pipe", "ignore"]
+    });
+    const winTimeout = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+      }
+      exit();
+    }, 2e4);
+    process.on("exit", () => {
+      try {
+        child.kill();
+      } catch {
+      }
+    });
+    child.on("error", exit);
+    child.on("close", exit);
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      let ack;
+      try {
+        ack = JSON.parse(line);
+      } catch {
+        return;
+      }
+      if (ack?.ready) clearTimeout(winTimeout);
+      acknowledge(ack);
+    });
+    send = (d) => {
+      if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+        try {
+          child.stdin.write(JSON.stringify(d) + "\n");
+        } catch {
+        }
+      }
+    };
+    send(state);
+    return;
   }
   const channel = mkdtempSync("/private/tmp/busy-clawd-for-antigravity.");
   const address = join4(channel, "crew");

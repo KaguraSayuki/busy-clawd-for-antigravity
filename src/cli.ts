@@ -15,8 +15,8 @@ const help = `Busy Clawd for Antigravity · animated companion for local Antigra
 
 busy-clawd-for-antigravity [desktop|terminal|preview] [options]
 
-  desktop       Floating companion on macOS (browser fallback elsewhere)
-  terminal      Six rows in a separate terminal pane (default on non-macOS)
+  desktop       Floating companion on macOS/Windows (browser fallback elsewhere)
+  terminal      Six rows in a separate terminal pane (default on Linux/other)
   preview       Open the offline wardrobe demo in your browser
 
   --demo        Run a simulated turn without reading any Antigravity transcripts
@@ -51,11 +51,15 @@ function main() {
   })
   if (v.help) return console.log(help)
   if (positionals.length > 1) throw Error(help)
-  const cmd = positionals[0] ?? (process.platform === 'darwin' ? 'desktop' : 'terminal')
+  const cmd = positionals[0] ?? (process.platform === 'darwin' || process.platform === 'win32' ? 'desktop' : 'terminal')
   const html = join(dist, 'index.html')
 
   if (cmd === 'preview') {
-    const [tool, ...args] = process.platform === 'darwin' ? ['open'] : ['xdg-open']
+    const [tool, ...args] = process.platform === 'darwin'
+      ? ['open']
+      : process.platform === 'win32'
+        ? ['cmd', '/c', 'start', '']
+        : ['xdg-open']
     const open = spawnSync(tool, [...args, html])
     if (open.status !== 0) throw Error('Open the local file ' + html)
     return
@@ -79,16 +83,43 @@ function main() {
 
   if (cmd !== 'desktop') throw Error(help)
 
-  if (process.platform !== 'darwin' || process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY === 'browser') {
+  if ((process.platform !== 'darwin' && process.platform !== 'win32') || process.env.BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY === 'browser') {
     let state: Doing = { act: 'idle', task: null, computer: 0, helpers: [], born: 0 }
     const stop = feed(d => { state = d })
     const exit = () => { stop(); process.exit(0) }
     serveCrew(dist, () => state, url => {
-      const [opener, ...args] = process.platform === 'darwin' ? ['/usr/bin/open', '-g', url] : ['xdg-open', url]
+      const [opener, ...args] = process.platform === 'darwin'
+        ? ['/usr/bin/open', '-g', url]
+        : process.platform === 'win32'
+          ? ['cmd', '/c', 'start', '', url]
+          : ['xdg-open', url]
       const child = spawn(opener, args, { stdio: 'ignore' })
       child.on('error', exit)
     }, exit)
     for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(signal, exit)
+    return
+  }
+
+  if (process.platform === 'win32') {
+    const pluginRuntime = join(root, 'plugins', 'busy-clawd-for-antigravity', 'runtime')
+    const host = join(pluginRuntime, 'BusyClawdForAntigravity.exe')
+    const sources = ['Program.cs', 'Composer.cs', 'Hook.cs'].map(name => join(root, 'native-win', name))
+    if (!existsSync(host) || sources.some(source => existsSync(source) && statSync(host).mtimeMs < statSync(source).mtimeMs)) {
+      console.error('Building the Windows companion…')
+      const result = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', 'build-win.ps1')], { stdio: 'inherit' })
+      if (result.status !== 0) throw Error('Windows build failed. Ensure .NET Framework 4.x csc.exe is available.')
+    }
+    const runtimeDir = existsSync(html) ? dist : pluginRuntime
+    const child = spawn(host, ['--plugin-bridge', '--runtime', runtimeDir], { stdio: ['pipe', 'ignore', 'inherit'] })
+    const stop = feed(d => {
+      if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+        try { child.stdin.write(JSON.stringify(d) + '\n') } catch { /* closing */ }
+      }
+    })
+    child.stdin.on('error', stop)
+    child.on('error', e => { stop(); console.error(e.message); process.exitCode = 1 })
+    child.on('exit', code => { stop(); process.exitCode = code ?? 0 })
+    for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(signal, () => { stop(); child.stdin.end() })
     return
   }
 

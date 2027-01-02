@@ -498,7 +498,7 @@ function lastFinish(path: string, mtime: number, size: number, cache: FinishCach
   let doneAt: number | undefined
   let fd: number | undefined
   try {
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK)
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
     const stat = fstatSync(fd)
     const readChunk = (offset: number, max: number) => {
       const len = Math.max(0, Math.min(max, stat.size - offset))
@@ -576,7 +576,7 @@ function update(
   if (old && previous &&
       !(previous.inode === info.ino && pending(previous, now) && fresh(previous, now, limit))) return
   if (previous && previous.size === info.size && previous.inode === info.ino && previous.mtime === info.mtimeMs) return previous
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK)
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
   try {
     const { size, mtimeMs: mtime, ino: inode } = fstatSync(fd)
     const chunk = (offset: number, max = TAIL) => {

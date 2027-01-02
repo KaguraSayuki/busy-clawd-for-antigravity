@@ -41,7 +41,7 @@ export function receiptReader() {
     let receipt: Receipt | undefined
     let fd: number | undefined
     try {
-      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | constants.O_NONBLOCK)
+      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
       const stat = fstatSync(fd)
       if (stat.isFile() && stat.size <= MAX_BYTES) {
         const buf = Buffer.allocUnsafe(stat.size)
