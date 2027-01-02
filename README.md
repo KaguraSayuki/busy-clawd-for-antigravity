@@ -66,12 +66,12 @@
 </tr>
 <tr>
 <td align="center"><img src="docs/actions/peek.gif" alt="探头偷看屏幕" width="100%"><br><b>探头偷看屏幕</b><br>调用 <code>manage_task</code> 检查运行中的后台任务进度时，探头偷看小伙伴屏幕，被抓包后缩回吹口哨。</td>
-<td align="center"><img src="docs/actions/nuzzle.gif" alt="外援交回贴贴" width="100%"><br><b>外援交回贴贴</b><br>外部 Codex CLI 确认成功退出并交回结果时，和迷你小伙伴脸贴脸摇晃并飘起像素爱心。</td>
+<td align="center"><img src="docs/actions/nuzzle.gif" alt="外援交回贴贴" width="100%"><br><b>外援交回贴贴</b><br>外部 CLI Agent 确认成功退出并交回结果时，和迷你小伙伴脸贴脸摇晃并飘起像素爱心。</td>
 <td align="center"></td>
 </tr>
 </table>
 
-外部 Codex CLI 执行任务时，原生浮窗会在主角身旁显示一只小伙伴。检查后台任务进度（`manage_task`）时，主 Clawd 会探头偷看对方屏幕；能确认该命令成功退出时，Clawd 会和它贴贴约 4 秒。
+外部 CLI Agent（Codex CLI、Claude Code、Grok Build、`dsh` / DeepSeek Harness 支持实时同步姿态；OpenCode、Aider、Copilot CLI 支持零磁盘扫描的轻量外援）执行任务时，原生浮窗会在主角身旁显示一只小伙伴。检查后台任务进度（`manage_task`）时，主 Clawd 会探头偷看对方屏幕；能确认该命令成功退出时，Clawd 会和它贴贴约 4 秒。
 
 ### 并行对话与定时等待
 

@@ -92,87 +92,17 @@ var CommandResults = class {
   }
 };
 
-// src/codex-guest.ts
-import { closeSync as closeSync2, fstatSync as fstatSync2, readSync, readdirSync } from "node:fs";
+// src/external-guest.ts
+import { closeSync as closeSync2, fstatSync as fstatSync2, lstatSync as lstatSync2, readSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join as join2, resolve } from "node:path";
 var TAIL = 512 * 1024;
 var FIRST_LINE_MAX = 32 * 1024;
+var HEAD_CHECK_MAX = 1024;
+var TAIL_CHECK_MAX = 64;
+var META_CACHE_MAX = 512;
 var STALE = 10 * 6e4;
 var SCAN_MS = 1e3;
-var CODEX_BIN_RE = /^codex(?:\.exe|\.cmd|\.bat|\.ps1)?$/i;
-var NON_WORK_SUBCOMMANDS = /* @__PURE__ */ new Set([
-  "plugin",
-  "login",
-  "logout",
-  "mcp",
-  "mcp-server",
-  "features",
-  "completion",
-  "cloud",
-  "debug",
-  "app",
-  "app-server",
-  "sandbox",
-  "help",
-  "execpolicy",
-  "agents",
-  "archive",
-  "unarchive",
-  "delete",
-  "doctor",
-  "queue",
-  "remote-control",
-  "update",
-  "apply",
-  "migrate-rollouts",
-  "migrate-nfs-db",
-  "exec-server"
-]);
-var FLAGS_WITH_VALUE = /* @__PURE__ */ new Set([
-  "-m",
-  "--model",
-  "-c",
-  "--config",
-  "-C",
-  "--cd",
-  "-p",
-  "--profile",
-  "-s",
-  "--sandbox",
-  "-a",
-  "--ask-for-approval",
-  "-o",
-  "--output-last-message",
-  "--output-schema",
-  "-i",
-  "--image",
-  "--add-dir",
-  "--color",
-  "--local-provider",
-  "--enable",
-  "--disable",
-  "--remote",
-  "--remote-auth-token-env",
-  "--cyber-access-program",
-  "--env",
-  "--thread-source"
-]);
-var SWITCHES = /* @__PURE__ */ new Set([
-  "--search",
-  "--oss",
-  "--full-auto",
-  "--no-alt-screen",
-  "--no-daemon",
-  "--worktree",
-  "--cloud",
-  "--dangerously-bypass-approvals-and-sandbox",
-  "--yolo",
-  "--strict-config",
-  "--dangerously-bypass-hook-trust",
-  "--approve-for-me",
-  "--not-so-yolo"
-]);
 var fields = (value) => value && typeof value === "object" ? value : {};
 var str = (value) => typeof value === "string" ? value : "";
 var parse = (line) => {
@@ -263,7 +193,7 @@ function commandList(s) {
   finish();
   if (!quote && !redirect && !stops.length) return { commands, ambiguous };
 }
-function workArgv(a) {
+function unwrapCommand(a) {
   let i = 0;
   const assignments = () => {
     while (/^[A-Za-z_]\w*=/.test(a[i] ?? "")) i++;
@@ -276,25 +206,104 @@ function workArgv(a) {
       const flag = a[i++];
       if (flag === "--") break;
       if (["-u", "--unset", "-C", "--chdir"].includes(flag)) i++;
-      else if (!/^(?:-i|--ignore-environment|-|--(?:unset|chdir)=.+|-[uC].+)$/.test(flag)) return false;
+      else if (!/^(?:-i|--ignore-environment|-|--(?:unset|chdir)=.+|-[uC].+)$/.test(flag)) return;
     }
     assignments();
   }
   const exe = (a[i++] ?? "").replace(/\\/g, "/");
-  if (/^[\w+.-]+:\/\//.test(exe) || exe.endsWith("/") || !CODEX_BIN_RE.test(basename(exe))) return false;
+  if (!exe || /^[\w+.-]+:\/\//.test(exe) || exe.endsWith("/")) return;
+  return { bin: basename(exe), rest: a.slice(i) };
+}
+var CODEX_BIN_RE = /^codex(?:\.exe|\.cmd|\.bat|\.ps1)?$/i;
+var CODEX_NON_WORK = /* @__PURE__ */ new Set([
+  "plugin",
+  "login",
+  "logout",
+  "mcp",
+  "mcp-server",
+  "features",
+  "completion",
+  "cloud",
+  "debug",
+  "app",
+  "app-server",
+  "sandbox",
+  "help",
+  "execpolicy",
+  "agents",
+  "archive",
+  "unarchive",
+  "delete",
+  "doctor",
+  "queue",
+  "remote-control",
+  "update",
+  "apply",
+  "migrate-rollouts",
+  "migrate-nfs-db",
+  "exec-server"
+]);
+var CODEX_FLAGS_WITH_VALUE = /* @__PURE__ */ new Set([
+  "-m",
+  "--model",
+  "-c",
+  "--config",
+  "-C",
+  "--cd",
+  "-p",
+  "--profile",
+  "-s",
+  "--sandbox",
+  "-a",
+  "--ask-for-approval",
+  "-o",
+  "--output-last-message",
+  "--output-schema",
+  "-i",
+  "--image",
+  "--add-dir",
+  "--color",
+  "--local-provider",
+  "--enable",
+  "--disable",
+  "--remote",
+  "--remote-auth-token-env",
+  "--cyber-access-program",
+  "--env",
+  "--thread-source"
+]);
+var CODEX_SWITCHES = /* @__PURE__ */ new Set([
+  "--search",
+  "--oss",
+  "--full-auto",
+  "--no-alt-screen",
+  "--no-daemon",
+  "--worktree",
+  "--cloud",
+  "--dangerously-bypass-approvals-and-sandbox",
+  "--yolo",
+  "--strict-config",
+  "--dangerously-bypass-hook-trust",
+  "--approve-for-me",
+  "--not-so-yolo"
+]);
+function codexWorkArgv(a) {
+  const u = unwrapCommand(a);
+  if (!u || !CODEX_BIN_RE.test(u.bin)) return false;
+  const rest = u.rest;
   let action = "", execSubcommand = false;
-  for (; i < a.length; i++) {
-    const t = a[i];
-    if (t === "--") return !!action || !!a[i + 1];
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i];
+    if (t === "--") return !!action || !!rest[i + 1];
     if (/^-[hV]/.test(t) || t === "--help" || t === "--version") return false;
-    if (FLAGS_WITH_VALUE.has(t)) {
-      if (++i >= a.length || /^--?[^-]/.test(a[i])) return false;
-    } else if (t.includes("=") && FLAGS_WITH_VALUE.has(t.split("=", 1)[0])) {
+    if (CODEX_FLAGS_WITH_VALUE.has(t)) {
+      if (++i >= rest.length || /^--?[^-]/.test(rest[i])) return false;
+    } else if (t.includes("=") && CODEX_FLAGS_WITH_VALUE.has(t.split("=", 1)[0])) {
       continue;
     } else if (t.startsWith("-") && t !== "-") {
-      if (!action && !SWITCHES.has(t) && !/^-[mcCpsaoi].+/.test(t)) return false;
+      if (!action && !CODEX_SWITCHES.has(t) && !/^-[mcCpsaoi].+/.test(t)) return false;
     } else if (!action) {
-      if (!t || NON_WORK_SUBCOMMANDS.has(t.toLowerCase())) return false;
+      if (!t || CODEX_NON_WORK.has(t.toLowerCase())) return false;
       action = t;
       execSubcommand = t === "exec" || t === "e";
     } else if (execSubcommand) {
@@ -304,32 +313,396 @@ function workArgv(a) {
   }
   return !!action;
 }
-function isCodexWorkCommand(commandLine) {
-  return commandList(commandLine)?.commands.some(workArgv) ?? false;
+var CLAUDE_BIN_RE = /^claude(?:\.exe|\.cmd|\.bat|\.ps1)?$/i;
+var CLAUDE_NON_WORK = /* @__PURE__ */ new Set([
+  "mcp",
+  "config",
+  "doctor",
+  "update",
+  "upgrade",
+  "install",
+  "login",
+  "logout",
+  "auth",
+  "setup-token",
+  "migrate-installer",
+  "plugin",
+  "plugins",
+  "agents",
+  "remote-control",
+  "help",
+  "version",
+  "telemetry",
+  "sessions"
+]);
+var CLAUDE_FLAGS_WITH_VALUE = /* @__PURE__ */ new Set([
+  "--model",
+  "--output-format",
+  "--input-format",
+  "--permission-mode",
+  "--max-turns",
+  "--max-budget-usd",
+  "--fallback-model",
+  "--system-prompt",
+  "--append-system-prompt",
+  "--system-prompt-file",
+  "--append-system-prompt-file",
+  "--allowedTools",
+  "--allowed-tools",
+  "--disallowedTools",
+  "--disallowed-tools",
+  "--tools",
+  "--mcp-config",
+  "--settings",
+  "--setting-sources",
+  "--add-dir",
+  "--session-id",
+  "--agent",
+  "--agents",
+  "--betas",
+  "--json-schema",
+  "--plugin-dir",
+  "--effort",
+  "--from-pr",
+  "--permission-prompt-tool"
+]);
+function claudeWorkArgv(a) {
+  const u = unwrapCommand(a);
+  if (!u || !CLAUDE_BIN_RE.test(u.bin)) return false;
+  const rest = u.rest;
+  let hasWork = false;
+  let firstPos = true;
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i];
+    if (t === "--") return hasWork || !!rest[i + 1];
+    if (/^-[hVv]/.test(t) || t === "--help" || t === "--version") return false;
+    if (t === "-p" || t === "--print" || t === "-c" || t === "--continue") {
+      hasWork = true;
+    } else if (t === "-r" || t === "--resume") {
+      hasWork = true;
+      if (i + 1 < rest.length && !rest[i + 1].startsWith("-")) i++;
+    } else if (t.startsWith("--resume=")) {
+      hasWork = true;
+    } else if (CLAUDE_FLAGS_WITH_VALUE.has(t)) {
+      if (++i >= rest.length) return false;
+    } else if (t.includes("=") && CLAUDE_FLAGS_WITH_VALUE.has(t.split("=", 1)[0])) {
+      continue;
+    } else if (t.startsWith("-") && t !== "-") {
+      continue;
+    } else {
+      if (firstPos && CLAUDE_NON_WORK.has(t.toLowerCase())) return false;
+      firstPos = false;
+      hasWork = true;
+    }
+  }
+  return hasWork;
 }
-function codexExitIsDirect(commandLine) {
+var GROK_BIN_RE = /^grok(?:-build)?(?:\.exe|\.cmd|\.bat|\.ps1)?$/i;
+var GROK_NON_WORK = /* @__PURE__ */ new Set([
+  "sessions",
+  "export",
+  "import",
+  "login",
+  "logout",
+  "auth",
+  "config",
+  "mcp",
+  "doctor",
+  "update",
+  "upgrade",
+  "help",
+  "version",
+  "plugin",
+  "plugins",
+  "agents",
+  "completion",
+  "acp"
+]);
+var GROK_FLAGS_WITH_VALUE = /* @__PURE__ */ new Set([
+  "-m",
+  "--model",
+  "-C",
+  "--cd",
+  "--cwd",
+  "--dir",
+  "--config",
+  "--output-format",
+  "--max-turns",
+  "--permission-mode",
+  "--base-url",
+  "--api-key",
+  "--system-prompt",
+  "--add-dir",
+  "--session"
+]);
+function grokWorkArgv(a) {
+  const u = unwrapCommand(a);
+  if (!u || !GROK_BIN_RE.test(u.bin)) return false;
+  const rest = u.rest;
+  let hasWork = false;
+  let firstPos = true;
+  let afterBuild = false;
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i];
+    if (t === "--") return hasWork || !!rest[i + 1];
+    if (/^-[hVv]/.test(t) || t === "--help" || t === "--version") return false;
+    if (t === "-p" || t === "--print" || t === "--prompt" || t === "-c" || t === "--continue") {
+      hasWork = true;
+    } else if (t.startsWith("--prompt=")) {
+      hasWork = true;
+    } else if (t === "-r" || t === "--resume") {
+      hasWork = true;
+      if (i + 1 < rest.length && !rest[i + 1].startsWith("-")) i++;
+    } else if (t.startsWith("--resume=")) {
+      hasWork = true;
+    } else if (GROK_FLAGS_WITH_VALUE.has(t)) {
+      if (++i >= rest.length) return false;
+    } else if (t.includes("=") && GROK_FLAGS_WITH_VALUE.has(t.split("=", 1)[0])) {
+      continue;
+    } else if (t.startsWith("-") && t !== "-") {
+      continue;
+    } else if (firstPos) {
+      firstPos = false;
+      const lower = t.toLowerCase();
+      if (GROK_NON_WORK.has(lower)) return false;
+      if (lower === "build") {
+        afterBuild = true;
+        continue;
+      }
+      hasWork = true;
+    } else if (afterBuild) {
+      if (t.toLowerCase() === "help") return false;
+      afterBuild = false;
+      hasWork = true;
+    } else {
+      hasWork = true;
+    }
+  }
+  return hasWork;
+}
+var DSH_BIN_RE = /^dsh(?:-cli)?(?:\.exe|\.cmd|\.bat|\.ps1)?$/i;
+var PKG_RUNNER_RE = /^(?:npx|pnpx|bunx)(?:\.exe|\.cmd|\.bat|\.ps1)?$/i;
+var PNPM_NPM_RE = /^(?:pnpm|npm)(?:\.exe|\.cmd|\.bat|\.ps1)?$/i;
+var DSH_PKG_RE = /^@deepseek-ai\/dsh(?:@[^\s]+)?$/i;
+var DSH_NON_WORK = /* @__PURE__ */ new Set([
+  "web",
+  "acp",
+  "serve",
+  "server",
+  "ui",
+  "login",
+  "logout",
+  "auth",
+  "config",
+  "plugin",
+  "plugins",
+  "doctor",
+  "update",
+  "upgrade",
+  "help",
+  "version",
+  "sessions"
+]);
+var DSH_NON_WORK_PROFILES = /* @__PURE__ */ new Set(["web", "acp", "serve", "server", "ui"]);
+var DSH_FLAGS_WITH_VALUE = /* @__PURE__ */ new Set([
+  "--model",
+  "-m",
+  "--cwd",
+  "-C",
+  "--config",
+  "-c",
+  "--session",
+  "--output",
+  "-o",
+  "--format",
+  "--max-steps",
+  "--max-turns",
+  "--root"
+]);
+function unwrapDshArgs(a) {
+  const u = unwrapCommand(a);
+  if (!u) return;
+  if (DSH_BIN_RE.test(u.bin)) return u.rest;
+  let rest;
+  if (PKG_RUNNER_RE.test(u.bin)) {
+    rest = u.rest;
+  } else if (PNPM_NPM_RE.test(u.bin) && (u.rest[0] === "dlx" || u.rest[0] === "exec")) {
+    rest = u.rest.slice(1);
+  }
+  if (!rest) return;
+  let i = 0;
+  while (i < rest.length && rest[i].startsWith("-")) {
+    const f = rest[i++];
+    if (f === "--") break;
+    if (["-p", "--package", "--registry", "--cache"].includes(f)) i++;
+  }
+  if (!rest[i] || !DSH_PKG_RE.test(rest[i])) return;
+  return rest.slice(i + 1);
+}
+function dshWorkArgv(a) {
+  const rest = unwrapDshArgs(a);
+  if (!rest) return false;
+  let hasWork = false;
+  let firstPos = true;
+  let workSub = false;
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i];
+    if (t === "--") return hasWork || !!rest[i + 1];
+    if (/^-[hVv]/.test(t) || t === "--help" || t === "--version") return false;
+    if (t === "--profile" || t === "-p") {
+      const val = rest[++i]?.toLowerCase();
+      if (!val || DSH_NON_WORK_PROFILES.has(val)) return false;
+      if (val === "headless" || val === "cli" || val === "run" || val === "exec") hasWork = true;
+    } else if (t.startsWith("--profile=")) {
+      const val = t.slice("--profile=".length).toLowerCase();
+      if (!val || DSH_NON_WORK_PROFILES.has(val)) return false;
+      if (val === "headless" || val === "cli" || val === "run" || val === "exec") hasWork = true;
+    } else if (t === "-r" || t === "--resume") {
+      if (++i >= rest.length || rest[i].startsWith("-")) return false;
+      hasWork = true;
+    } else if (t.startsWith("--resume=")) {
+      hasWork = true;
+    } else if (DSH_FLAGS_WITH_VALUE.has(t)) {
+      if (++i >= rest.length) return false;
+    } else if (t.includes("=") && DSH_FLAGS_WITH_VALUE.has(t.split("=", 1)[0])) {
+      continue;
+    } else if (t.startsWith("-") && t !== "-") {
+      continue;
+    } else if (firstPos) {
+      firstPos = false;
+      const lower = t.toLowerCase();
+      if (DSH_NON_WORK.has(lower)) return false;
+      if (lower === "headless" || lower === "run" || lower === "exec") workSub = true;
+      hasWork = true;
+    } else if (workSub) {
+      if (t.toLowerCase() === "help") return false;
+      workSub = false;
+      hasWork = true;
+    } else {
+      hasWork = true;
+    }
+  }
+  return hasWork;
+}
+var OPENCODE_BIN_RE = /^opencode(?:\.exe|\.cmd|\.bat|\.ps1)?$/i;
+var OPENCODE_FLAGS_WITH_VALUE = /* @__PURE__ */ new Set(["-m", "--model", "-f", "--file", "--agent", "--format", "-s", "--session", "--title", "--attach", "--dir"]);
+function opencodeWorkArgv(a) {
+  const u = unwrapCommand(a);
+  if (!u || !OPENCODE_BIN_RE.test(u.bin)) return false;
+  const rest = u.rest;
+  let inRun = false, hasArg = false;
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i];
+    if (t === "--") return inRun && (hasArg || !!rest[i + 1]);
+    if (/^-[hVv]/.test(t) || t === "--help" || t === "--version") return false;
+    if (OPENCODE_FLAGS_WITH_VALUE.has(t)) {
+      if (++i >= rest.length) return false;
+    } else if (t.includes("=") && OPENCODE_FLAGS_WITH_VALUE.has(t.split("=", 1)[0])) {
+      continue;
+    } else if (t.startsWith("-") && t !== "-") {
+      continue;
+    } else if (!inRun) {
+      if (t.toLowerCase() !== "run") return false;
+      inRun = true;
+    } else {
+      if (!hasArg && t.toLowerCase() === "help") return false;
+      hasArg = true;
+    }
+  }
+  return inRun && hasArg;
+}
+var AIDER_BIN_RE = /^aider(?:\.exe|\.cmd|\.bat|\.ps1)?$/i;
+var AIDER_NON_WORK_FLAGS = /* @__PURE__ */ new Set([
+  "--help",
+  "--version",
+  "--list-models",
+  "--check-update",
+  "--just-check-update",
+  "--show-model-warnings",
+  "--show-repo-map",
+  "--show-prompts"
+]);
+function aiderWorkArgv(a) {
+  const u = unwrapCommand(a);
+  if (!u || !AIDER_BIN_RE.test(u.bin)) return false;
+  const rest = u.rest;
+  let hasMessage = false;
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i];
+    if (t === "--") break;
+    if (/^-[hV]/.test(t) || AIDER_NON_WORK_FLAGS.has(t)) return false;
+    if (t === "-m" || t === "--message" || t === "--message-file") {
+      if (++i >= rest.length) return false;
+      hasMessage = true;
+    } else if (t.startsWith("--message=") || t.startsWith("--message-file=")) {
+      hasMessage = true;
+    }
+  }
+  return hasMessage;
+}
+var COPILOT_BIN_RE = /^copilot(?:\.exe|\.cmd|\.bat|\.ps1)?$/i;
+var COPILOT_NON_WORK = /* @__PURE__ */ new Set(["login", "logout", "auth", "config", "help", "version", "update"]);
+function copilotWorkArgv(a) {
+  const u = unwrapCommand(a);
+  if (!u || !COPILOT_BIN_RE.test(u.bin)) return false;
+  const rest = u.rest;
+  let hasPrompt = false;
+  let firstPos = true;
+  for (let i = 0; i < rest.length; i++) {
+    const t = rest[i];
+    if (t === "--") return hasPrompt;
+    if (/^-[hVv]/.test(t) || t === "--help" || t === "--version") return false;
+    if (t === "-p" || t === "--prompt") {
+      hasPrompt = true;
+      if (i + 1 < rest.length && !rest[i + 1].startsWith("-")) i++;
+    } else if (t.startsWith("--prompt=")) {
+      hasPrompt = true;
+    } else if (t.startsWith("-") && t !== "-") {
+      continue;
+    } else if (firstPos) {
+      firstPos = false;
+      if (COPILOT_NON_WORK.has(t.toLowerCase())) return false;
+    }
+  }
+  return hasPrompt;
+}
+var CLASSIFIERS = [
+  { id: "codex", match: codexWorkArgv },
+  { id: "claude", match: claudeWorkArgv },
+  { id: "grok", match: grokWorkArgv },
+  { id: "dsh", match: dshWorkArgv },
+  { id: "opencode", match: opencodeWorkArgv },
+  { id: "aider", match: aiderWorkArgv },
+  { id: "copilot", match: copilotWorkArgv }
+];
+function detectArgv(a) {
+  for (const c of CLASSIFIERS) if (c.match(a)) return c.id;
+  return void 0;
+}
+function detectExternalAgentCommand(commandLine) {
+  const cmds = commandList(commandLine)?.commands;
+  if (!cmds) return;
+  for (let i = cmds.length - 1; i >= 0; i--) {
+    const agent = detectArgv(cmds[i]);
+    if (agent) return agent;
+  }
+}
+function externalAgentExitIsDirect(commandLine) {
   const parsed = commandList(commandLine);
   if (!parsed || parsed.ambiguous) return false;
   const a = parsed.commands;
-  return !!a.length && workArgv(a[a.length - 1]) && !a.slice(0, -1).some(workArgv);
+  return !!a.length && !!detectArgv(a[a.length - 1]) && !a.slice(0, -1).some((cmd) => !!detectArgv(cmd));
 }
-function classifyCodexTool(name, namespace) {
-  if (/cua_repl/.test(str(namespace)) || /web[_.]+(search|run|fetch)|browser|image_query|literature_search|cua_repl/.test(name)) return "web";
+function classifyToolName(name, namespace) {
+  const ns = str(namespace);
+  if (/cua_repl/.test(ns) || /web[_. -]?(search|run|fetch)|browser|image_query|literature_search|cua_repl|webfetch|websearch/i.test(name)) return "web";
   if (name === "send_message_to_user_async") return "reply";
-  if (/agent|send_message|send_input/.test(name)) return "team";
-  if (/apply_patch|edit_file|write_file|create_file|FileChange/.test(name)) return "code";
-  if (/read|search|list_|get_|find_|view_|grep|glob|ImageView/.test(name)) return "read";
+  if (/^(task|agent|subagent|team|send_message|send_input|spawn_agent|collab)/i.test(name) || /agent|send_message|send_input/i.test(name)) return "team";
+  if (/apply_patch|edit|write|create_file|replace_file|patch|filechange|notebookedit|fs_write|fs_edit/i.test(name)) return "code";
+  if (/read|search|list|get_|find|view|grep|glob|ls$|imageview|fs_read/i.test(name)) return "read";
   return "command";
 }
-function consumeCodexRecord(t, record, now) {
-  if (record.type !== "response_item" && record.type !== "event_msg" && record.type !== "compacted") return;
-  const p = fields(record.payload);
-  const kind = str(p.type);
-  if (record.type !== "compacted" && !kind) return;
-  const time = Date.parse(str(record.timestamp));
-  if (!Number.isFinite(time) || time < t.createdAt || now - time > STALE) return;
-  if (time > now) return time;
-  t.latest = Math.max(t.latest, time);
+function makeHelpers(t, time) {
   const show = (act, duration = 0) => {
     t.act = act;
     t.until = duration ? time + duration : 0;
@@ -340,6 +713,18 @@ function consumeCodexRecord(t, record, now) {
     if (act !== "team") t.task = act;
     show(act, finished ? 1800 : 0);
   };
+  return { show, work };
+}
+function consumeCodexRecord(t, record, now) {
+  if (record.type !== "response_item" && record.type !== "event_msg" && record.type !== "compacted") return;
+  const p = fields(record.payload);
+  const kind = str(p.type);
+  if (record.type !== "compacted" && !kind) return;
+  const time = Date.parse(str(record.timestamp));
+  if (!Number.isFinite(time) || time < t.createdAt || now - time > STALE) return;
+  if (time > now) return time;
+  t.latest = Math.max(t.latest, time);
+  const { show, work } = makeHelpers(t, time);
   if (record.type === "compacted" || kind === "compaction" || kind === "context_compacted") {
     show("compact", 3e3);
     return;
@@ -360,7 +745,7 @@ function consumeCodexRecord(t, record, now) {
       case "custom_tool_call": {
         const name = str(p.name);
         const nested = name === "exec" ? /\btools\.([\w]+)/.exec(str(p.input))?.[1] : void 0;
-        work(classifyCodexTool(nested ?? name, p.namespace));
+        work(classifyToolName(nested ?? name, p.namespace));
         break;
       }
       case "function_call_output":
@@ -428,7 +813,7 @@ function consumeCodexRecord(t, record, now) {
     case "mcp_tool_call_begin":
     case "mcp_tool_call_end": {
       const inv = fields(p.invocation);
-      work(classifyCodexTool(str(inv.tool ?? p.tool), inv.server ?? p.server), kind === "mcp_tool_call_end");
+      work(classifyToolName(str(inv.tool ?? p.tool), inv.server ?? p.server), kind === "mcp_tool_call_end");
       break;
     }
     case "collab_waiting_begin":
@@ -465,23 +850,191 @@ function consumeCodexRecord(t, record, now) {
     }
   }
 }
-function dateFolders(home2, now) {
-  const dirs = [];
-  const today = new Date(now);
-  const yesterday = new Date(now);
-  yesterday.setDate(today.getDate() - 1);
-  for (const d of [today, yesterday]) {
-    let path = home2;
-    if (!plainDirectory(path)) continue;
-    const parts = [
-      "sessions",
-      String(d.getFullYear()),
-      String(d.getMonth() + 1).padStart(2, "0"),
-      String(d.getDate()).padStart(2, "0")
-    ];
-    if (parts.every((name) => plainDirectory(path = join2(path, name)))) dirs.push(path);
+var WORK_RANK = { team: 1, reply: 1, read: 2, web: 3, command: 4, code: 5 };
+function consumeClaudeRecord(t, record, now) {
+  if (record.isSidechain === true) return;
+  const type = str(record.type);
+  if (!type) return;
+  const time = Date.parse(str(record.timestamp) || str(fields(record.snapshot).timestamp));
+  if (!Number.isFinite(time) || time < t.createdAt || now - time > STALE) return;
+  if (time > now) return time;
+  t.latest = Math.max(t.latest, time);
+  const { show, work } = makeHelpers(t, time);
+  if (type === "system") {
+    const sub = str(record.subtype);
+    if (sub === "compact_boundary" || sub === "microcompact_boundary") show("compact", 3e3);
+    else if (sub === "turn_duration" && !t.spent) show("done", 4400);
+    else if (sub === "api_error") show("stuck", 15e3);
+    return;
   }
-  return dirs;
+  if (type === "user") {
+    const content = fields(record.message).content;
+    if (Array.isArray(content) && content.some((b) => fields(b).type === "tool_result")) {
+      if (t.active && t.act !== "compact") t.until = time + 1800;
+    } else if (!t.active) {
+      show("ponder");
+    }
+    return;
+  }
+  if (type === "assistant") {
+    const err = str(record.error);
+    if (err || record.isApiErrorMessage === true) {
+      if (/rate_limit|usage_limit|quota|429/i.test(err)) {
+        t.spent = { how: "slump", from: time, isAtDesk: !!t.task };
+        show("spent", STALE);
+      } else {
+        show("lost", 15e3);
+      }
+      return;
+    }
+    const content = fields(record.message).content;
+    if (!Array.isArray(content)) return;
+    let best;
+    let hasText = false, hasThinking = false;
+    for (const raw of content) {
+      const b = fields(raw);
+      if (b.type === "tool_use") {
+        const mapped = classifyToolName(str(b.name));
+        if (!best || WORK_RANK[mapped] > WORK_RANK[best]) best = mapped;
+      } else if (b.type === "text") {
+        hasText = true;
+      } else if (b.type === "thinking") {
+        hasThinking = true;
+      }
+    }
+    if (best) work(best);
+    else if (hasText) work("reply");
+    else if (hasThinking && !(t.until > time && (t.act === "compact" || t.act === t.task))) show(t.task ? "think" : "ponder");
+  }
+}
+function classifyAcpToolKind(kind, titleOrName) {
+  const k = kind.toLowerCase();
+  if (k === "read" || k === "search") return "read";
+  if (k === "edit" || k === "delete" || k === "move") return "code";
+  if (k === "fetch") return "web";
+  if (k === "execute") return "command";
+  if (titleOrName) return classifyToolName(titleOrName);
+  return "command";
+}
+function consumeGrokRecord(t, record, now) {
+  const u = str(fields(record.update).sessionUpdate) ? fields(record.update) : record;
+  const kind = str(u.sessionUpdate || u.type);
+  if (!kind) return;
+  const rawTs = str(record.timestamp || u.timestamp);
+  const time = rawTs ? Date.parse(rawTs) : Math.min(t.mtime, now);
+  if (!Number.isFinite(time) || time < t.createdAt || now - time > STALE) return;
+  if (time > now) return time;
+  t.latest = Math.max(t.latest, time);
+  const { show, work } = makeHelpers(t, time);
+  switch (kind) {
+    case "user_message_chunk":
+    case "turn_started":
+      show("ponder");
+      break;
+    case "agent_thought_chunk":
+    case "thought":
+      if (!(t.until > time && (t.act === "compact" || t.act === t.task))) show(t.task ? "think" : "ponder");
+      break;
+    case "agent_message_chunk":
+    case "assistant_message":
+      work("reply");
+      break;
+    case "tool_call":
+    case "tool_call_update": {
+      const status2 = str(u.status).toLowerCase();
+      const finished = status2 === "completed" || status2 === "failed" || status2 === "done";
+      work(classifyAcpToolKind(str(u.kind), str(u.name || u.toolName || u.title)), finished);
+      break;
+    }
+    case "turn_completed":
+    case "turn_complete":
+      if (!t.spent) show("done", 4400);
+      break;
+    case "compaction":
+    case "context_compacted":
+      show("compact", 3e3);
+      break;
+    case "error": {
+      const err = str(u.code || u.error || u.message);
+      if (/rate.?limit|usage.?limit|quota|429/i.test(err)) {
+        t.spent = { how: "slump", from: time, isAtDesk: !!t.task };
+        show("spent", STALE);
+      } else {
+        show("lost", 15e3);
+      }
+      break;
+    }
+  }
+}
+function consumeDshRecord(t, record, now) {
+  const type = str(record.type);
+  if (!type) return;
+  const rawTs = str(record.timestamp || record.createdAt || fields(record.payload).timestamp);
+  const time = rawTs ? Date.parse(rawTs) : Math.min(t.mtime, now);
+  if (!Number.isFinite(time) || time < t.createdAt || now - time > STALE) return;
+  if (time > now) return time;
+  t.latest = Math.max(t.latest, time);
+  const { show, work } = makeHelpers(t, time);
+  if (fields(record.surfaceOp).op === "replace" || type === "compaction" || type === "session/compacted") {
+    show("compact", 3e3);
+    return;
+  }
+  switch (type) {
+    case "session/start":
+    case "turn/start":
+    case "step/start":
+    case "user/message":
+      show("ponder");
+      break;
+    case "assistant/reasoning":
+      if (!(t.until > time && (t.act === "compact" || t.act === t.task))) show(t.task ? "think" : "ponder");
+      break;
+    case "assistant/chunk":
+      work("reply");
+      break;
+    case "assistant/message": {
+      const content = fields(record.message).content;
+      if (!Array.isArray(content)) {
+        work("reply");
+        break;
+      }
+      let best;
+      let hasText = false, hasThinking = false;
+      for (const raw of content) {
+        const b = fields(raw);
+        if (b.type === "tool_call" || b.type === "tool_use") {
+          const mapped = classifyToolName(str(b.name));
+          if (!best || WORK_RANK[mapped] > WORK_RANK[best]) best = mapped;
+        } else if (b.type === "text") hasText = true;
+        else if (b.type === "thinking" || b.type === "reasoning") hasThinking = true;
+      }
+      if (best) work(best);
+      else if (hasText) work("reply");
+      else if (hasThinking) show(t.task ? "think" : "ponder");
+      break;
+    }
+    case "tool/call":
+      work(classifyToolName(str(record.name || fields(record.payload).name)));
+      break;
+    case "tool/result":
+      if (t.active && t.act !== "compact") t.until = time + 1800;
+      break;
+    case "turn/end":
+    case "session/end":
+      if (!t.spent) show("done", 4400);
+      break;
+    case "error":
+    case "step/error": {
+      const err = str(record.code || record.error || fields(record.payload).code);
+      if (/rate.?limit|usage.?limit|quota|429/i.test(err)) {
+        t.spent = { how: "slump", from: time, isAtDesk: !!t.task };
+        show("spent", STALE);
+      } else {
+        show("lost", 15e3);
+      }
+      break;
+    }
+  }
 }
 function bytes(fd, start, count) {
   const buf = Buffer.allocUnsafe(count);
@@ -495,26 +1048,36 @@ function bytes(fd, start, count) {
 function version(s) {
   return [s.dev, s.ino, s.size, s.mtimeMs, s.ctimeMs].join("/");
 }
-function session(home2, path, now, consume2) {
+function lstatDir(path) {
+  try {
+    const st = lstatSync2(path, { throwIfNoEntry: false });
+    return st?.isDirectory() ? st : void 0;
+  } catch {
+    return;
+  }
+}
+function readSession(fmt, path, now, consume2) {
   let fd;
   try {
-    if (!plainDirectory(home2)) return;
-    fd = openChecked(home2, path);
-    if (!plainDirectory(home2)) return;
+    if (!plainDirectory(fmt.home)) return { ioError: true };
+    fd = openChecked(fmt.home, path);
+    if (!plainDirectory(fmt.home)) return { ioError: true };
     const stat = fstatSync2(fd);
     let first = bytes(fd, 0, Math.min(stat.size, FIRST_LINE_MAX));
     if (!first.includes(10) && first.length < stat.size) first = bytes(fd, 0, Math.min(stat.size, TAIL));
     const end = first.indexOf(10);
-    if (end < 0) return;
-    const r = parse(first.toString("utf8", 0, end));
-    const p = fields(r.payload);
-    if (r.type !== "session_meta" || p.source !== "cli" && p.source !== "exec") return;
-    if (p.originator !== void 0 && p.originator !== "codex_exec" && p.originator !== "codex_cli_rs") return;
-    const createdAt = Date.parse(str(p.timestamp) || str(r.timestamp));
-    if (!Number.isFinite(createdAt) || createdAt > now) return;
-    const out = consume2({ path, createdAt, id: str(p.id) }, fd, stat);
-    if (plainDirectory(home2) && version(fstatSync2(fd)) === version(stat)) return out;
+    if (end < 0) return { ioError: true };
+    const parsed = fmt.parseHeader(parse(first.toString("utf8", 0, end)), path, stat, now);
+    if (parsed.kind === "future") return { ioError: false, value: void 0, futureAt: parsed.at };
+    if (parsed.kind === "reject") return { ioError: false, value: void 0 };
+    const headCheck = Buffer.from(first.subarray(0, Math.min(HEAD_CHECK_MAX, end + 1)));
+    const out = consume2(parsed.meta, fd, stat, end, headCheck);
+    if (plainDirectory(fmt.home) && version(fstatSync2(fd)) === version(stat)) {
+      return { ioError: false, value: out };
+    }
+    return { ioError: true };
   } catch {
+    return { ioError: true };
   } finally {
     if (fd !== void 0) try {
       closeSync2(fd);
@@ -522,45 +1085,126 @@ function session(home2, path, now, consume2) {
     }
   }
 }
-function observe(home2, b, now) {
-  return session(home2, b.meta.path, now, (m, fd, s) => {
-    if (m.createdAt !== b.meta.createdAt || m.id !== b.meta.id) return;
-    if (b.snapshot?.version === version(s) && b.snapshot.track.latest <= now && now < b.snapshot.nextAt) return b.snapshot;
-    const t = {
-      path: m.path,
-      offset: 0,
-      size: s.size,
-      inode: s.ino,
-      mtime: s.mtimeMs,
-      createdAt: m.createdAt,
-      latest: m.createdAt,
-      act: "ponder",
-      task: null,
-      computer: 0,
-      until: 0,
-      active: true
-    };
-    const start = Math.max(0, s.size - TAIL);
-    const from = start ? start - 1 : 0;
-    const buf = bytes(fd, from, s.size - from);
-    let pos = start ? buf.indexOf(10) + 1 : 0;
-    let nextAt = Infinity;
-    if (!start || pos) {
-      for (let end; (end = buf.indexOf(10, pos)) !== -1; pos = end + 1) {
-        const deferred = consumeCodexRecord(t, parse(buf.toString("utf8", pos, end)), now);
-        if (deferred !== void 0) nextAt = Math.min(nextAt, deferred);
-      }
+function fullSnapshot(fmt, m, fd, s, firstLineEnd, headCheck, now) {
+  const t = {
+    path: m.path,
+    offset: 0,
+    size: s.size,
+    inode: s.ino,
+    mtime: s.mtimeMs,
+    createdAt: m.createdAt,
+    latest: m.createdAt,
+    act: "ponder",
+    task: null,
+    computer: 0,
+    until: 0,
+    active: true
+  };
+  const start = Math.max(0, s.size - TAIL);
+  const from = start ? start - 1 : 0;
+  const buf = bytes(fd, from, s.size - from);
+  let pos = start ? buf.indexOf(10) + 1 : 0;
+  let nextAt = Infinity;
+  if (!start || pos) {
+    for (let end; (end = buf.indexOf(10, pos)) !== -1; pos = end + 1) {
+      const deferred = fmt.consume(t, parse(buf.toString("utf8", pos, end)), now);
+      if (deferred !== void 0) nextAt = Math.min(nextAt, deferred);
     }
-    return { version: version(s), track: t, nextAt };
-  });
+  }
+  const offset = from + pos;
+  t.offset = offset;
+  const tailStart = Math.max(0, pos - TAIL_CHECK_MAX);
+  const tailCheck = Buffer.from(buf.subarray(tailStart, pos));
+  return { version: version(s), dev: s.dev, ino: s.ino, offset, firstLineEnd, headCheck, tailCheck, track: t, nextAt };
 }
-function createCodexGuestWatcher(codexHome) {
-  const home2 = resolve(codexHome || process.env.CODEX_HOME || join2(homedir(), ".codex"));
+function tryIncrementalObserve(fmt, b, prev, now) {
+  let fd;
+  try {
+    if (!plainDirectory(fmt.home)) return void 0;
+    fd = openChecked(fmt.home, b.meta.path);
+    if (!plainDirectory(fmt.home)) return void 0;
+    const s = fstatSync2(fd);
+    if (s.dev !== prev.dev || s.ino !== prev.ino || s.size < prev.offset || s.size - prev.offset > TAIL) {
+      return "fallback";
+    }
+    const headProbe = bytes(fd, 0, prev.headCheck.length);
+    if (!headProbe.equals(prev.headCheck)) return "fallback";
+    if (prev.firstLineEnd >= prev.headCheck.length) {
+      if (prev.firstLineEnd >= s.size || bytes(fd, prev.firstLineEnd, 1)[0] !== 10) return "fallback";
+    }
+    const deltaStart = prev.offset - prev.tailCheck.length;
+    const deltaBuf = bytes(fd, deltaStart, s.size - deltaStart);
+    if (!deltaBuf.subarray(0, prev.tailCheck.length).equals(prev.tailCheck)) return "fallback";
+    const t = {
+      ...prev.track,
+      size: s.size,
+      mtime: s.mtimeMs,
+      ...prev.track.spent && { spent: { ...prev.track.spent } }
+    };
+    let pos = prev.tailCheck.length;
+    let nextAt = prev.nextAt;
+    for (let end; (end = deltaBuf.indexOf(10, pos)) !== -1; pos = end + 1) {
+      const deferred = fmt.consume(t, parse(deltaBuf.toString("utf8", pos, end)), now);
+      if (deferred !== void 0) nextAt = Math.min(nextAt, deferred);
+    }
+    const offset = deltaStart + pos;
+    t.offset = offset;
+    const tailStart = Math.max(0, pos - TAIL_CHECK_MAX);
+    const tailCheck = Buffer.from(deltaBuf.subarray(tailStart, pos));
+    if (plainDirectory(fmt.home) && version(fstatSync2(fd)) === version(s)) {
+      return {
+        version: version(s),
+        dev: s.dev,
+        ino: s.ino,
+        offset,
+        firstLineEnd: prev.firstLineEnd,
+        headCheck: prev.headCheck,
+        tailCheck,
+        track: t,
+        nextAt
+      };
+    }
+    return void 0;
+  } catch {
+    return void 0;
+  } finally {
+    if (fd !== void 0) try {
+      closeSync2(fd);
+    } catch {
+    }
+  }
+}
+function observe(fmt, b, now) {
+  if (!plainDirectory(fmt.home)) return void 0;
+  const st = plainFile(fmt.home, b.meta.path);
+  if (!st) return void 0;
+  const ver = version(st);
+  const prev = b.snapshot;
+  if (prev && prev.version === ver && prev.track.latest <= now && now < prev.nextAt) return prev;
+  if (prev && st.dev === prev.dev && st.ino === prev.ino && st.size >= prev.offset && st.size - prev.offset <= TAIL && prev.track.latest <= now && now < prev.nextAt && now - prev.track.latest <= STALE) {
+    const inc = tryIncrementalObserve(fmt, b, prev, now);
+    if (inc !== "fallback") return inc;
+  }
+  const out = readSession(fmt, b.meta.path, now, (m, fd, s, firstLineEnd, headCheck) => {
+    if (m.createdAt !== b.meta.createdAt || m.id !== b.meta.id) return void 0;
+    if (prev && prev.version === version(s) && prev.track.latest <= now && now < prev.nextAt) return prev;
+    return fullSnapshot(fmt, m, fd, s, firstLineEnd, headCheck, now);
+  });
+  return out.ioError ? void 0 : out.value;
+}
+function createJsonlSessionWatcher(fmt) {
   const bindings = /* @__PURE__ */ new Map();
   const retired = /* @__PURE__ */ new Map();
+  const metaCache = /* @__PURE__ */ new Map();
   let unresolved = /* @__PURE__ */ new Map();
   let uncertain = [];
   let lastScan = -Infinity;
+  const cacheMeta = (path, entry) => {
+    if (metaCache.size >= META_CACHE_MAX && !metaCache.has(path)) {
+      metaCache.delete(metaCache.keys().next().value);
+    }
+    metaCache.set(path, entry);
+  };
   return {
     poll(requests, now, ended = []) {
       const results = /* @__PURE__ */ new Map();
@@ -596,18 +1240,39 @@ function createCodexGuestWatcher(codexHome) {
         lastScan = now;
         const used = new Set([...bindings.values()].map((b) => b.meta.path));
         const found = [];
+        const verifiedDirs = /* @__PURE__ */ new Set();
+        const dirOk = (dir) => {
+          if (verifiedDirs.has(dir)) return true;
+          let cur = fmt.home;
+          const parts = dir.slice(fmt.home.length).split(/[\\/]/).filter(Boolean);
+          for (const part of parts) {
+            cur = join2(cur, part);
+            if (!plainDirectory(cur)) return false;
+          }
+          verifiedDirs.add(dir);
+          return true;
+        };
         try {
-          scan: for (const dir of dateFolders(home2, now)) {
-            for (const ent of readdirSync(dir, { withFileTypes: true })) {
-              if (!ent.isFile() || !ent.name.endsWith(".jsonl")) continue;
-              const path = join2(dir, ent.name);
-              if (used.has(path)) continue;
-              const st = plainFile(home2, path);
-              if (!st || st.mtimeMs < pending2[0].startedAt) continue;
-              const meta = session(home2, path, now, (m) => m);
-              if (meta && meta.createdAt >= pending2[0].startedAt && retired.get(path) !== meta.createdAt && !uncertain.some((span) => span.start <= meta.createdAt && meta.createdAt <= span.end)) found.push(meta);
-              if (found.length > pending2.length) break scan;
+          scan: for (const path of fmt.listCandidates(fmt.home, now, pending2[0].startedAt)) {
+            if (used.has(path)) continue;
+            const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+            const parent = slash > fmt.home.length ? path.slice(0, slash) : fmt.home;
+            const st = dirOk(parent) ? lstatSync2(path, { throwIfNoEntry: false }) : void 0;
+            if (!st?.isFile() || st.mtimeMs < pending2[0].startedAt) continue;
+            const ver = version(st);
+            const cached = metaCache.get(path);
+            let meta;
+            if (cached && cached.ver === ver && now < cached.futureAt) {
+              meta = cached.meta ?? void 0;
+            } else {
+              const res = readSession(fmt, path, now, (m) => m);
+              if (!res.ioError) {
+                meta = res.value;
+                cacheMeta(path, { ver, meta: meta ?? null, futureAt: res.futureAt ?? Infinity });
+              }
             }
+            if (meta && meta.createdAt >= pending2[0].startedAt && retired.get(path) !== meta.createdAt && !uncertain.some((span) => span.start <= meta.createdAt && meta.createdAt <= span.end)) found.push(meta);
+            if (found.length > pending2.length) break scan;
           }
           found.sort((a, b) => a.createdAt - b.createdAt);
           if (found.length === pending2.length && found.every((m, i) => pending2[i].startedAt <= m.createdAt && (!pending2[i + 1] || m.createdAt < pending2[i + 1].startedAt))) {
@@ -619,7 +1284,7 @@ function createCodexGuestWatcher(codexHome) {
       unresolved = new Map([...active].filter(([key]) => !bindings.has(key)));
       for (const r of requests) {
         const b = bindings.get(r.key);
-        const snap = b && observe(home2, b, now);
+        const snap = b && observe(fmt, b, now);
         if (b && snap) b.snapshot = snap;
         const t = snap?.track;
         if (!t || now - t.latest > STALE) {
@@ -630,14 +1295,206 @@ function createCodexGuestWatcher(codexHome) {
           continue;
         }
         const act = t.until && now >= t.until ? t.active ? "think" : "idle" : t.act;
-        results.set(r.key, { latest: t.latest, activity: {
-          act,
-          task: act === "idle" || act === "sleep" ? null : t.task,
-          computer: t.computer,
-          helpers: [],
-          born: 0,
-          spent: act === "spent" ? t.spent : void 0
-        } });
+        results.set(r.key, {
+          latest: t.latest,
+          activity: {
+            act,
+            task: act === "idle" || act === "sleep" ? null : t.task,
+            computer: t.computer,
+            helpers: [],
+            born: 0,
+            spent: act === "spent" ? t.spent : void 0
+          }
+        });
+      }
+      return results;
+    }
+  };
+}
+function codexDateCandidates(home2, now) {
+  const out = [];
+  const today = new Date(now);
+  const yesterday = new Date(now);
+  yesterday.setDate(today.getDate() - 1);
+  for (const d of [today, yesterday]) {
+    let dir = home2;
+    if (!plainDirectory(dir)) continue;
+    const parts = [
+      "sessions",
+      String(d.getFullYear()),
+      String(d.getMonth() + 1).padStart(2, "0"),
+      String(d.getDate()).padStart(2, "0")
+    ];
+    if (!parts.every((name) => plainDirectory(dir = join2(dir, name)))) continue;
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      if (ent.isFile() && ent.name.endsWith(".jsonl")) out.push(join2(dir, ent.name));
+    }
+  }
+  return out;
+}
+function claudeProjectCandidates(home2, _now, minStartedAt) {
+  if (!plainDirectory(home2)) return [];
+  const projects = join2(home2, "projects");
+  if (!plainDirectory(projects)) return [];
+  const out = [];
+  const cutoff = minStartedAt - 2e3;
+  for (const proj of readdirSync(projects, { withFileTypes: true })) {
+    if (!proj.isDirectory()) continue;
+    const projDir = join2(projects, proj.name);
+    const dst = lstatDir(projDir);
+    if (!dst || dst.mtimeMs < cutoff) continue;
+    for (const ent of readdirSync(projDir, { withFileTypes: true })) {
+      if (ent.isFile() && ent.name.endsWith(".jsonl")) out.push(join2(projDir, ent.name));
+    }
+  }
+  return out;
+}
+function grokSessionCandidates(home2, _now, minStartedAt) {
+  if (!plainDirectory(home2)) return [];
+  const sessions = join2(home2, "sessions");
+  if (!plainDirectory(sessions)) return [];
+  const out = [];
+  const cutoff = minStartedAt - 2e3;
+  for (const proj of readdirSync(sessions, { withFileTypes: true })) {
+    if (!proj.isDirectory()) continue;
+    const projDir = join2(sessions, proj.name);
+    const pst = lstatDir(projDir);
+    if (!pst || pst.mtimeMs < cutoff) continue;
+    for (const sess of readdirSync(projDir, { withFileTypes: true })) {
+      if (!sess.isDirectory()) continue;
+      const sessDir = join2(projDir, sess.name);
+      const sst = lstatDir(sessDir);
+      if (!sst || sst.mtimeMs < cutoff) continue;
+      out.push(join2(sessDir, "updates.jsonl"));
+    }
+  }
+  return out;
+}
+function dshSessionCandidates(home2, _now, minStartedAt) {
+  if (!plainDirectory(home2)) return [];
+  const sessions = join2(home2, "sessions");
+  if (!plainDirectory(sessions)) return [];
+  const out = [];
+  const cutoff = minStartedAt - 2e3;
+  for (const ent of readdirSync(sessions, { withFileTypes: true })) {
+    if (ent.isFile() && ent.name.endsWith(".jsonl")) {
+      out.push(join2(sessions, ent.name));
+    } else if (ent.isDirectory()) {
+      const subDir = join2(sessions, ent.name);
+      const sst = lstatDir(subDir);
+      if (!sst || sst.mtimeMs < cutoff) continue;
+      for (const child of readdirSync(subDir, { withFileTypes: true })) {
+        if (child.isFile() && child.name.endsWith(".jsonl")) out.push(join2(subDir, child.name));
+      }
+    }
+  }
+  return out;
+}
+function codexFormat(codexHome) {
+  return {
+    home: resolve(codexHome || process.env.CODEX_HOME || join2(homedir(), ".codex")),
+    listCandidates: codexDateCandidates,
+    parseHeader(r, path, _stat, now) {
+      const p = fields(r.payload);
+      if (r.type !== "session_meta" || p.source !== "cli" && p.source !== "exec") return { kind: "reject" };
+      if (p.originator !== void 0 && p.originator !== "codex_exec" && p.originator !== "codex_cli_rs") return { kind: "reject" };
+      const createdAt = Date.parse(str(p.timestamp) || str(r.timestamp));
+      if (!Number.isFinite(createdAt)) return { kind: "reject" };
+      if (createdAt > now) return { kind: "future", at: createdAt };
+      return { kind: "ok", meta: { path, createdAt, id: str(p.id) } };
+    },
+    consume: consumeCodexRecord
+  };
+}
+var CLAUDE_ROOT_TYPES = /* @__PURE__ */ new Set(["user", "assistant", "system", "progress", "queue-operation", "file-history-snapshot"]);
+function claudeFormat(claudeHome) {
+  return {
+    home: resolve(claudeHome || process.env.CLAUDE_CONFIG_DIR || join2(homedir(), ".claude")),
+    listCandidates: claudeProjectCandidates,
+    parseHeader(r, path, _stat, now) {
+      if (r.isSidechain === true) return { kind: "reject" };
+      if (!CLAUDE_ROOT_TYPES.has(str(r.type))) return { kind: "reject" };
+      const createdAt = Date.parse(str(r.timestamp) || str(fields(r.snapshot).timestamp));
+      if (!Number.isFinite(createdAt)) return { kind: "reject" };
+      if (createdAt > now) return { kind: "future", at: createdAt };
+      return { kind: "ok", meta: { path, createdAt, id: str(r.sessionId) || basename(path, ".jsonl") } };
+    },
+    consume: consumeClaudeRecord
+  };
+}
+function grokFormat(grokHome) {
+  return {
+    home: resolve(grokHome || process.env.GROK_HOME || join2(homedir(), ".grok")),
+    listCandidates: grokSessionCandidates,
+    parseHeader(r, path, stat, now) {
+      const u = str(fields(r.update).sessionUpdate) ? fields(r.update) : r;
+      if (!str(u.sessionUpdate || u.type)) return { kind: "reject" };
+      const rawTs = str(r.timestamp || u.timestamp);
+      const createdAt = rawTs ? Date.parse(rawTs) : stat.birthtimeMs > 0 ? Math.min(stat.birthtimeMs, stat.mtimeMs) : stat.mtimeMs;
+      if (!Number.isFinite(createdAt)) return { kind: "reject" };
+      if (createdAt > now) return { kind: "future", at: createdAt };
+      return { kind: "ok", meta: { path, createdAt, id: str(r.sessionId || u.sessionId) || basename(join2(path, "..")) } };
+    },
+    consume: consumeGrokRecord
+  };
+}
+var DSH_EVENT_RE = /^(?:session|turn|step|user|assistant|tool)\/|^(?:compaction|error)$/;
+function dshFormat(dshHome) {
+  return {
+    home: resolve(dshHome || process.env.DSH_HOME || join2(homedir(), ".dsh")),
+    listCandidates: dshSessionCandidates,
+    parseHeader(r, path, stat, now) {
+      if (!DSH_EVENT_RE.test(str(r.type))) return { kind: "reject" };
+      const rawTs = str(r.timestamp || r.createdAt || fields(r.payload).timestamp);
+      const createdAt = rawTs ? Date.parse(rawTs) : stat.birthtimeMs > 0 ? Math.min(stat.birthtimeMs, stat.mtimeMs) : stat.mtimeMs;
+      if (!Number.isFinite(createdAt)) return { kind: "reject" };
+      if (createdAt > now) return { kind: "future", at: createdAt };
+      return { kind: "ok", meta: { path, createdAt, id: str(r.sessionId || r.id) || basename(path, ".jsonl") } };
+    },
+    consume: consumeDshRecord
+  };
+}
+function createExternalGuestWatcher(homes = {}) {
+  const watchers = {
+    codex: createJsonlSessionWatcher(codexFormat(homes.codexHome)),
+    claude: createJsonlSessionWatcher(claudeFormat(homes.claudeHome)),
+    grok: createJsonlSessionWatcher(grokFormat(homes.grokHome)),
+    dsh: createJsonlSessionWatcher(dshFormat(homes.dshHome))
+  };
+  const activeAgents = /* @__PURE__ */ new Set();
+  return {
+    poll(requests, now, ended = []) {
+      const results = /* @__PURE__ */ new Map();
+      if (!requests.length && !ended.length && !activeAgents.size) return results;
+      const byAgent = /* @__PURE__ */ new Map();
+      const endedByAgent = /* @__PURE__ */ new Map();
+      for (const r of requests) {
+        const list = byAgent.get(r.agent) ?? [];
+        list.push(r);
+        byAgent.set(r.agent, list);
+      }
+      for (const e of ended) {
+        const list = endedByAgent.get(e.agent) ?? [];
+        list.push(e);
+        endedByAgent.set(e.agent, list);
+      }
+      const toPoll = /* @__PURE__ */ new Set([...activeAgents, ...byAgent.keys(), ...endedByAgent.keys()]);
+      activeAgents.clear();
+      for (const agent of toPoll) {
+        const reqs = byAgent.get(agent) ?? [];
+        const ends = endedByAgent.get(agent) ?? [];
+        if (reqs.length) activeAgents.add(agent);
+        const w = watchers[agent];
+        if (w) {
+          for (const [k, v] of w.poll(reqs, now, ends)) results.set(k, v);
+        } else {
+          for (const r of reqs) {
+            results.set(r.key, {
+              latest: r.startedAt,
+              activity: { act: "ponder", task: null, computer: 0, helpers: [], born: 0 }
+            });
+          }
+        }
       }
       return results;
     }
@@ -645,7 +1502,7 @@ function createCodexGuestWatcher(codexHome) {
 }
 
 // src/receipts.ts
-import { closeSync as closeSync3, fstatSync as fstatSync3, lstatSync as lstatSync2, mkdirSync, readSync as readSync2, writeFileSync } from "node:fs";
+import { closeSync as closeSync3, fstatSync as fstatSync3, lstatSync as lstatSync3, mkdirSync, readSync as readSync2, writeFileSync } from "node:fs";
 import { dirname, join as join3 } from "node:path";
 var MAX_BYTES = 64 * 1024;
 var CACHE_TTL = 700;
@@ -716,13 +1573,13 @@ function sinceMarker(dataDir) {
   try {
     mkdirSync(dataDir, { recursive: true, mode: 448 });
     const marker = join3(dataDir, "parallel-since");
-    if (!lstatSync2(marker, { throwIfNoEntry: false })) {
+    if (!lstatSync3(marker, { throwIfNoEntry: false })) {
       try {
         writeFileSync(marker, "", { flag: "wx", mode: 384 });
       } catch {
       }
     }
-    const stat = lstatSync2(marker, { throwIfNoEntry: false });
+    const stat = lstatSync3(marker, { throwIfNoEntry: false });
     return stat ? Math.floor(stat.mtimeMs) : Date.now();
   } catch {
     return Date.now();
@@ -904,7 +1761,7 @@ function classifyTool(name) {
   if (READ_TOOLS.has(name) || /^(read|view|list|get|find|grep|search)_/.test(name)) return "read";
   return "command";
 }
-var WORK_RANK = {
+var WORK_RANK2 = {
   team: 1,
   reply: 1,
   read: 2,
@@ -1054,7 +1911,8 @@ function consume(t, record, now, nextMail, nextReaction, limit, replayJob = fals
           const runCommand = name === "run_command";
           const isCommand = runCommand || kind === "command";
           const command = runCommand ? unquote(args.CommandLine).trim() || void 0 : void 0;
-          const guest = command && isCodexWorkCommand(command) ? { key: String(++invocation), startedAt: time } : void 0;
+          const guestAgent = command ? detectExternalAgentCommand(command) : void 0;
+          const guest = guestAgent ? { key: String(++invocation), startedAt: time, agent: guestAgent } : void 0;
           if (t.openCalls.length < 128) t.openCalls.push({ isSchedule: name === "schedule", isCommand, runCommand, command, guest, since: time });
           if (runCommand) t.foreground = true;
           if (kind === "question") t.question = "ask";
@@ -1111,7 +1969,7 @@ function consume(t, record, now, nextMail, nextReaction, limit, replayJob = fals
           }
           if (kind !== "ignore" && kind !== "question" && kind !== "sleep") {
             hasNonSleepWork = true;
-            if (!strongest || WORK_RANK[kind] > WORK_RANK[strongest]) strongest = kind;
+            if (!strongest || WORK_RANK2[kind] > WORK_RANK2[strongest]) strongest = kind;
           }
         }
         if (sleep) {
@@ -1171,7 +2029,7 @@ function consume(t, record, now, nextMail, nextReaction, limit, replayJob = fals
         }
         const kind = t.commandResults.finish({ command: popped.command }, result, time, false, true);
         if (popped.guest && result === "completed") {
-          if (codexExitIsDirect(popped.command)) react("nuzzle", false, true);
+          if (externalAgentExitIsDirect(popped.command)) react("nuzzle", false, true);
         } else if (kind) react(kind, false, !!popped.guest);
       } else {
         const exitCode = parseNum(record.exit_code);
@@ -1218,7 +2076,7 @@ function consume(t, record, now, nextMail, nextReaction, limit, replayJob = fals
               const batch = t.commandResults.finish({}, "stopped", time, true, true);
               if (batch && (batch !== "fixed" || t.shell === "completed")) react(batch, true, true);
             }
-            if (result === "completed" && codexExitIsDirect(job.command)) react("nuzzle", false, true);
+            if (result === "completed" && externalAgentExitIsDirect(job.command)) react("nuzzle", false, true);
             else if (result === "failed" && kind) react(kind, true, true);
           } else {
             const kind = t.commandResults.finish({ command: job.command }, result, time, true, last);
@@ -1554,7 +2412,12 @@ function watch(options, emit) {
   const limit = Math.max(HELPER_FRESH, Math.min(60 * 6e4, options.pendingMs ?? HELPER_FRESH));
   const since = sinceMarker(options.data);
   const readReceipt = receiptReader();
-  const codexGuest = createCodexGuestWatcher(options.codexHome);
+  const externalGuest = createExternalGuestWatcher({
+    codexHome: options.codexHome,
+    claudeHome: options.claudeHome,
+    grokHome: options.grokHome,
+    dshHome: options.dshHome
+  });
   const finishCache = /* @__PURE__ */ new Map();
   let pinned = "";
   const tracks = /* @__PURE__ */ new Map();
@@ -1642,7 +2505,7 @@ function watch(options, emit) {
       delete t.guestEnds;
       return closed;
     });
-    const byCall = codexGuest.poll(requests, now, ended);
+    const byCall = externalGuest.poll(requests, now, ended);
     const guestMap = /* @__PURE__ */ new Map();
     for (const t of tracks.values()) {
       for (const c of items(t)) {
@@ -1768,7 +2631,7 @@ function watch(options, emit) {
     const doing = selected ? activity(selected) : idle();
     const appendGuests = (desks, hostId, hostSeat) => {
       for (const g of guestMap.get(hostId) ?? []) {
-        const key2 = hostId + ":codex:" + g.key;
+        const key2 = hostId + ":guest:" + g.key;
         const seat = seats.get(key2)?.seat ?? ++nextSeat;
         seats.set(key2, { seat, fromWork: true });
         desks.set(key2, { ...g.activity, seat, guest: true, hostSeat });

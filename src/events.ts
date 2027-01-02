@@ -3,7 +3,12 @@ import { openChecked, plainDirectory, plainFile } from './checked-reader.ts'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { CommandResults } from './command-results.ts'
-import { createCodexGuestWatcher, isCodexWorkCommand, codexExitIsDirect, type CodexGuestRequest } from './codex-guest.ts'
+import {
+  createExternalGuestWatcher,
+  detectExternalAgentCommand,
+  externalAgentExitIsDirect,
+  type ExternalGuestRequest,
+} from './external-guest.ts'
 import { receiptReader, sinceMarker } from './receipts.ts'
 import type { Act, Activity, Cut, Desk, Doing, Mail, OwnWork, Reaction, Shell, Spent } from './types'
 
@@ -11,6 +16,9 @@ export type WatchOptions = {
   home?: string
   brains?: readonly string[]
   codexHome?: string
+  claudeHome?: string
+  grokHome?: string
+  dshHome?: string
   data?: string
   session?: string
   // Desktop controls stay in memory. Conversation IDs never cross the WebKit bridge.
@@ -207,7 +215,7 @@ const WORK_RANK: Record<OwnWork | 'team', number> = {
   code: 5,
 }
 
-type Invocation = { since: number; activeAt?: number; command?: string; guest?: CodexGuestRequest }
+type Invocation = { since: number; activeAt?: number; command?: string; guest?: ExternalGuestRequest }
 type OpenCall = Invocation & { isSchedule: boolean; isCommand: boolean; runCommand?: boolean }
 type BgJob = Invocation
 type Agent = { active: boolean; at: number; cut?: Cut }
@@ -218,7 +226,7 @@ type Track = {
   active: boolean; act: Act; task: OwnWork | null; computer: number; until: number
   foreground?: boolean; spent?: Spent; cut?: Cut; compacted?: boolean
   openCalls: OpenCall[]
-  guestEnds?: (CodexGuestRequest & { endedAt: number })[]
+  guestEnds?: (ExternalGuestRequest & { endedAt: number })[]
   handoffUntil?: number
   peekUntil?: number
   peekChecks?: Map<number, { at: number; targets: BgJob[] }>
@@ -393,8 +401,8 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number, 
           const runCommand = name === 'run_command'
           const isCommand = runCommand || kind === 'command'
           const command = runCommand ? (unquote(args.CommandLine).trim() || undefined) : undefined
-          const guest = command && isCodexWorkCommand(command)
-            ? { key: String(++invocation), startedAt: time } : undefined
+          const guestAgent = command ? detectExternalAgentCommand(command) : undefined
+          const guest = guestAgent ? { key: String(++invocation), startedAt: time, agent: guestAgent } : undefined
           if (t.openCalls.length < 128) t.openCalls.push({ isSchedule: name === 'schedule', isCommand, runCommand, command, guest, since: time })
           if (runCommand) t.foreground = true
           if (kind === 'question') t.question = 'ask'
@@ -519,7 +527,7 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number, 
         }
         const kind = t.commandResults.finish({ command: popped.command }, result, time, false, true)
         if (popped.guest && result === 'completed') {
-          if (codexExitIsDirect(popped.command!)) react('nuzzle', false, true)
+          if (externalAgentExitIsDirect(popped.command!)) react('nuzzle', false, true)
         } else if (kind) react(kind, false, !!popped.guest)
       } else {
         const exitCode = parseNum(record.exit_code)
@@ -569,7 +577,7 @@ function consume(t: Track, record: Fields, now: number, nextMail: () => number, 
               const batch = t.commandResults.finish({}, 'stopped', time, true, true)
               if (batch && (batch !== 'fixed' || t.shell === 'completed')) react(batch, true, true)
             }
-            if (result === 'completed' && codexExitIsDirect(job.command!)) react('nuzzle', false, true)
+            if (result === 'completed' && externalAgentExitIsDirect(job.command!)) react('nuzzle', false, true)
             else if (result === 'failed' && kind) react(kind, true, true)
           } else {
             const kind = t.commandResults.finish({ command: job.command }, result, time, true, last)
@@ -920,7 +928,12 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
   const limit = Math.max(HELPER_FRESH, Math.min(60 * 60_000, options.pendingMs ?? HELPER_FRESH))
   const since = sinceMarker(options.data)
   const readReceipt = receiptReader()
-  const codexGuest = createCodexGuestWatcher(options.codexHome)
+  const externalGuest = createExternalGuestWatcher({
+    codexHome: options.codexHome,
+    claudeHome: options.claudeHome,
+    grokHome: options.grokHome,
+    dshHome: options.dshHome,
+  })
   const finishCache: FinishCache = new Map()
   let pinned = ''
   const tracks = new Map<string, Track>()
@@ -988,7 +1001,7 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
     }
     // Check activity on every live invocation before expiring it.
     const items = (t: Track): Invocation[] => [...t.openCalls, ...(t.jobs?.values() ?? [])]
-    const requests: CodexGuestRequest[] = []
+    const requests: ExternalGuestRequest[] = []
     const eligible = (t: Track) => options.session ? t.id === options.session : !t.parent
     for (const t of tracks.values()) {
       if (eligible(t) && t.active) for (const c of items(t)) if (c.guest) requests.push(c.guest)
@@ -999,7 +1012,7 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
       delete t.guestEnds
       return closed
     })
-    const byCall = codexGuest.poll(requests, now, ended)
+    const byCall = externalGuest.poll(requests, now, ended)
     const guestMap = new Map<string, { key: string; activity: Activity }[]>()
     for (const t of tracks.values()) {
       for (const c of items(t)) {
@@ -1121,7 +1134,7 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
 
     const appendGuests = (desks: Map<string, Desk>, hostId: string, hostSeat: number) => {
       for (const g of guestMap.get(hostId) ?? []) {
-        const key = hostId + ':codex:' + g.key
+        const key = hostId + ':guest:' + g.key
         const seat = seats.get(key)?.seat ?? ++nextSeat
         seats.set(key, { seat, fromWork: true })
         desks.set(key, { ...g.activity, seat, guest: true, hostSeat })
