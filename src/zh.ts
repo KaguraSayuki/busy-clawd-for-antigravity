@@ -10,6 +10,7 @@ const zh: Record<string, string> = {
   "Animated Antigravity companion": "Antigravity 动画伙伴",
   "Standing by": "等你回来",
   "Waiting for a timer": "定时等待中，正在打盹",
+  "Background task running": "后台任务运行中，打盹等待",
   "Thinking": "正在思考",
   "Paused": "已暂停",
   "Disconnected": "连接中断",

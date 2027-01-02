@@ -21,7 +21,7 @@ const engine = () => new Engine(clawd.NOBODY, {}, false, driver)
 
 const ALL_REACTION_KINDS: readonly ReactionKind[] = [
   'oops', 'shield', 'fixed', 'summary',
-  'blueprint', 'review', 'checklist', 'artifact', 'easel', 'shutter',
+  'blueprint', 'review', 'checklist', 'artifact', 'easel', 'shutter', 'nuzzle', 'peek',
 ]
 
 test('a burst plays one impact, a deflection and the recovery exactly once on the correct desk', () => {
@@ -75,7 +75,7 @@ test('command reactions fit the full 16 rows of headroom, stay flat and do not r
   }
 })
 
-test('all 10 reaction kinds stay inside bounds, keep stable hitboxes and never repack neighbors', () => {
+test('all reaction kinds stay inside bounds, keep stable hitboxes and never repack neighbors', () => {
   const other = engine()
   other.update(command)
   for (let i = 0; i < 80; i++) other.advance()
@@ -134,7 +134,7 @@ test('the folding press loops without claiming success, stamps once and yields t
   assert.equal(clawdPicture(actor).reaction, undefined)
 })
 
-test('reduced motion and the halo switch apply to the press, command reactions and all 6 Antigravity scenes', () => {
+test('reduced motion and the halo switch apply to the press, command reactions and all Antigravity scenes', () => {
   const states: Doing[] = [
     ...ALL_REACTION_KINDS.map((kind, i) => result(kind, i + 1, false, persistentCommand)),
     { ...persistentCommand, act: 'compact' },
@@ -150,4 +150,29 @@ test('reduced motion and the halo switch apply to the press, command reactions a
     assert.deepEqual(clawdPicture(actor, false, false).parts, original.parts)
     assert.equal(compose([clawdPicture(actor)], screen).halos, 1)
   }
+})
+
+test('peek is dropped once the shell finishes and yields to summary', () => {
+  const finished = engine()
+  finished.update({
+    ...command, act: 'think', shell: 'completed',
+    reactions: [{ id: 1, kind: 'peek', mini: false }],
+  })
+  assert.equal(finished.reactions.frame(0, false), undefined)
+
+  const failed = engine()
+  failed.update({
+    ...command, act: 'think', shell: 'failed',
+    reactions: [{ id: 1, kind: 'peek', mini: false }, { id: 2, kind: 'oops', mini: true }],
+  })
+  assert.equal(failed.reactions.frame(0, false)?.kind, 'oops')
+  assert.equal(failed.reactions.frame(120, false), undefined)
+
+  const compacted = engine()
+  compacted.update({
+    ...command, act: 'think', shell: 'running',
+    reactions: [{ id: 1, kind: 'peek', mini: false }, { id: 2, kind: 'summary', mini: false }],
+  })
+  assert.equal(compacted.reactions.frame(0, false)?.kind, 'summary')
+  assert.equal(compacted.reactions.frame(120, false), undefined)
 })

@@ -55,12 +55,15 @@ const prefs={
   motion:['always','still'].includes(raw.motion)?raw.motion:'system'
 }
 const current=()=>art.wearsAt(prefs.table,Date.now()).everyone??prefs.everyone
+const GUEST_SCALE = 5 / 8
+type ActorEntry = {engine:Engine; seat:number; unread:boolean; guest?:boolean; hostSeat?:number}
 let engine=new Engine(current(),prefs.choices,native||live,art)
 let seats=new Map<number,Engine>()
-let actors=[{engine,unread:false}]
+let actors:ActorEntry[]=[{engine,seat:0,unread:false}]
 let viewport:Viewport={width:736,height:128,gap:192,zoom:2}
 let layout:Layout|undefined
 let latest:Doing|undefined
+let seenReaction=0
 function changeCharacter(i:number){
   prefs.character=i===0?'clawd':i===1?'cloud':'peach'
   const next=i===0?clawd:cloud
@@ -68,7 +71,7 @@ function changeCharacter(i:number){
     art=next
     engine=new Engine(current(),prefs.choices,false,art)
     seats.clear()
-    actors=[{engine,unread:false}]
+    actors=[{engine,seat:0,unread:false}]
     if(latest)sync(latest)
   }
   last='';bounds=''
@@ -77,13 +80,14 @@ function changeCharacter(i:number){
   panel(true)
 }
 const reduced=matchMedia('(prefers-reduced-motion: reduce)')
-function configure(actor:Engine){
-  actor.live.wants=current()
+function configure(actor:Engine, guest=false){
+  const everyone=current()
+  actor.live.wants=guest ? {...everyone,him:everyone.minis[0]} : everyone
   actor.live.chosen=prefs.choices
-  actor.limit=prefs.limit
+  actor.limit=guest ? 0 : prefs.limit
   actor.still=prefs.motion==='still'||(prefs.motion==='system'&&reduced.matches)
 }
-function apply(){for(const {engine} of actors)configure(engine)}
+function apply(){for(const {engine,guest} of actors)configure(engine,!!guest)}
 reduced.addEventListener('change',apply)
 apply()
 setInterval(apply,15000)
@@ -111,10 +115,16 @@ function draw(c:HTMLCanvasElement, parts:readonly Part[],width:number,height:num
 let last='',bounds='',width=0
 function render(){
   if(native){
-    const pictures=actors.map(({engine,unread}):Picture=>{
+    const seatIndex=new Map<number,number>()
+    actors.forEach((a,i)=>seatIndex.set(a.seat,i))
+    const pictures=actors.map(({engine,unread,guest,hostSeat}):Picture=>{
       engine.advance()
-      if(art===clawd)return clawdPicture(engine,unread,prefs.halo)
-      return {parts:engine.draw(undefined,true),room:engine.room,unread}
+      const base=art===clawd
+        ? clawdPicture(engine,unread,prefs.halo)
+        : {parts:engine.draw(undefined,true),room:engine.room,unread}
+      if(!guest)return base
+      const hostDesk=hostSeat!==undefined ? seatIndex.get(hostSeat) : undefined
+      return {...base,miniScale:GUEST_SCALE,hostDesk}
     })
     const hash=JSON.stringify(pictures)
     if(last===hash)return
@@ -142,16 +152,29 @@ window.resizeCrew=size=>{
   render()
 }
 function sync(d:Doing,hidden=false){
-  const {desks,...single}=d
-  const group=native && prefs.parallel && desks?.length ? desks : [{...single,seat:0,unread:false}]
+  const {desks,selectedSeat,...single}=d
+  const hosts=desks?.filter(s=>!s.guest) ?? []
+  const host=selectedSeat===undefined
+    ? (hosts.length===1 ? hosts[0] : undefined)
+    : hosts.find(s=>s.seat===selectedSeat)
+  const guests=host ? desks?.filter(s=>s.guest && s.hostSeat===host.seat) : undefined
+  const group=native && prefs.parallel && desks?.length ? desks
+    : native && host && guests?.length ? [host,...guests]
+    : [{...single,seat:0,unread:false}]
   const next=new Map<number,Engine>()
+  let observed=seenReaction
   actors=group.map(state=>{
+    const guest=state.guest===true
     const actor=seats.get(state.seat) ??
-      (next.size===0 && (seats.size===0 || seats.has(0) || state.seat===0)
-        ? engine : new Engine(current(),prefs.choices,false,art))
+      (!guest && next.size===0 && (seats.size===0 || seats.has(0) || state.seat===0)
+        ? engine : new Engine(guest ? {...current(),him:current().minis[0]} : current(),prefs.choices,guest && !hidden,art))
     next.set(state.seat,actor)
-    configure(actor)
-    actor.update(state)
+    configure(actor,guest)
+    // Reaction IDs increase across the whole worker. A mode change can
+    // recreate an engine while the last snapshot still contains old events.
+    const reactions=state.reactions?.filter(e=>e.id>seenReaction)
+    for(const event of reactions??[])observed=Math.max(observed,event.id)
+    actor.update(reactions ? {...state,reactions} : state)
     // WebKit can suspend timers in a hidden Space. Settle crew changes here
     // so returning to Antigravity never replays an old group of departing helpers.
     if(native && hidden){
@@ -159,8 +182,9 @@ function sync(d:Doing,hidden=false){
       const expected=Math.min(actor.limit,state.helpers.length)
       for(let i=0;i<150&&actor.room!==expected;i++)actor.advance()
     }
-    return {engine:actor,unread:state.unread===true}
+    return {engine:actor,seat:state.seat,unread:state.unread===true,guest,hostSeat:state.hostSeat}
   })
+  seenReaction=observed
   seats=next
   engine=actors[0].engine
   if(native)render()
@@ -168,8 +192,9 @@ function sync(d:Doing,hidden=false){
 window.updateDoing=(d,hidden=false)=>{
   latest=d
   sync(d,hidden)
-  get('status').textContent=localise(labels[d.act])
-  canvas.setAttribute('aria-label',localise(labels[d.act])+(native?'，点按挥手。':'. Click to wave.'))
+  const label=d.act==='sleep' && !d.persistent && d.shell==='running' ? 'Background task running' : labels[d.act]
+  get('status').textContent=localise(label)
+  canvas.setAttribute('aria-label',localise(label)+(native?'，点按挥手。':'. Click to wave.'))
 }
 window.setParallel=value=>{
   prefs.parallel=value

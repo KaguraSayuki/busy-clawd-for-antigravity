@@ -20,7 +20,9 @@
     checklist: 1.95,
     artifact: 1.9,
     easel: 2.35,
-    shutter: 2.2
+    shutter: 2.2,
+    nuzzle: 1.75,
+    peek: 1.75
   };
   var Reactions = class {
     seen = 0;
@@ -44,8 +46,19 @@
       const compact = state.act === "compact";
       const wasPressing = this.pressing;
       this.pressing = compact;
-      if (["idle", "done", "pause", "lost", "spent", "sleep", "stuck"].includes(state.act) || state.question) {
+      if (state.question || ["idle", "pause", "lost", "spent", "sleep", "stuck"].includes(state.act)) {
         this.clear();
+        return;
+      }
+      const handoff = (c) => c.kind === "nuzzle" || c.handoff === true;
+      if (state.act === "done" || events.some(handoff) || this.current && handoff(this.current)) {
+        const pending = [...this.queue, ...events];
+        this.queue = pending.filter(handoff);
+        if (!this.current || !handoff(this.current)) {
+          this.current = this.queue.shift();
+          this.since = step3;
+        }
+        if (state.act !== "done") this.queue.push(...pending.filter((c) => !handoff(c)).slice(-2));
         return;
       }
       if (compact && state.isCompacted || events.some((e) => e.kind === "summary")) {
@@ -66,7 +79,15 @@
         return;
       }
       if (this.current?.kind === "fold") this.clear();
+      const peek = state.shell === "running" && events.find((e) => e.kind === "peek");
+      if (peek) {
+        this.current = peek;
+        this.since = step3;
+        this.queue = [...this.queue, ...events].filter((c) => c.kind !== "peek").slice(-2);
+        return;
+      }
       for (const event of events) {
+        if (event.kind === "peek" && state.shell && state.shell !== "running") continue;
         if (!this.current) {
           this.current = event;
           this.since = step3;
@@ -7504,7 +7525,9 @@
   // src/stage.ts
   function main(picture6, desk) {
     const base2 = picture6.room * HELPER_WIDTH;
-    if (picture6.resting) return { desk, helper: 0, start: base2 + 8, units: picture6.resting === "idle" ? 48 : WIDTH - 8 };
+    const factor = picture6.miniScale;
+    const scaled = (start, units) => factor !== void 0 ? { desk, helper: 0, start, units: units * factor, factor } : { desk, helper: 0, start, units };
+    if (picture6.resting) return scaled(base2 + 8, picture6.resting === "idle" ? 48 : WIDTH - 8);
     let first = WIDTH, last2 = 0;
     for (const [x, , w] of picture6.parts) {
       if (x + w <= base2) continue;
@@ -7513,18 +7536,21 @@
     }
     const left = first >= 8 ? 8 : 0;
     const right = last2 <= 56 ? 56 : last2 <= 68 ? 68 : WIDTH;
-    return { desk, helper: 0, start: base2 + left, units: right - left };
+    return scaled(base2 + left, right - left);
   }
   var total = (slots) => slots.reduce((n, s) => n + s.units, 0);
-  function split(mains, minis, lane, zoom) {
-    const widths = /* @__PURE__ */ new Map([[mains[0].units, [0]]]);
+  function split(mains, minis, lane, zoom, guestsByHost) {
+    const extraWidth = (desk) => total(guestsByHost.get(desk) ?? []);
+    const firstWidth = mains[0].units + extraWidth(mains[0].desk);
+    const widths = /* @__PURE__ */ new Map([[firstWidth, [0]]]);
     for (let i = 1; i < mains.length; i++) {
+      const own = mains[i].units + extraWidth(mains[i].desk);
       for (const [width2, indices] of [...widths]) {
-        const sum = width2 + mains[i].units;
+        const sum = width2 + own;
         if (!widths.has(sum)) widths.set(sum, [...indices, i]);
       }
     }
-    const full = total(mains) + total(minis);
+    const full = total(mains) + [...guestsByHost.values()].reduce((n, g) => n + total(g), 0) + total(minis);
     let best = -1, cost = Infinity, right = [], count = 0;
     for (const [width2, indices] of widths) {
       for (let n = 0; n <= minis.length; n++) {
@@ -7539,15 +7565,36 @@
         }
       }
     }
-    const chosen = new Set(right);
+    const chosen = new Set(right.map((i) => mains[i].desk));
+    const withGuests = (group) => group.flatMap((s) => [s, ...guestsByHost.get(s.desk) ?? []]);
     const order = [...minis].sort((a, b) => Number(chosen.has(b.desk)) - Number(chosen.has(a.desk)));
     return {
-      right: [...mains.filter((s) => chosen.has(s.desk)), ...order.slice(0, count)],
-      left: [...mains.filter((s) => !chosen.has(s.desk)), ...order.slice(count)]
+      right: [...withGuests(mains.filter((s) => chosen.has(s.desk))), ...order.slice(0, count)],
+      left: [...withGuests(mains.filter((s) => !chosen.has(s.desk))), ...order.slice(count)]
     };
   }
   function arrange(pictures, { width: width2, height, gap: gap3, zoom }) {
-    const mains = pictures.map(main);
+    const all3 = pictures.map(main);
+    const mains = all3.filter((_, i) => pictures[i].miniScale === void 0);
+    const guestsByHost = /* @__PURE__ */ new Map();
+    const looseGuests = [];
+    for (let i = 0; i < pictures.length; i++) {
+      if (pictures[i].miniScale === void 0) continue;
+      const host = pictures[i].hostDesk;
+      if (host !== void 0 && mains.some((s) => s.desk === host)) {
+        const list3 = guestsByHost.get(host) ?? [];
+        list3.push(all3[i]);
+        guestsByHost.set(host, list3);
+      } else {
+        looseGuests.push(all3[i]);
+      }
+    }
+    if (looseGuests.length && mains.length) {
+      const list3 = guestsByHost.get(mains[0].desk) ?? [];
+      list3.push(...looseGuests);
+      guestsByHost.set(mains[0].desk, list3);
+    }
+    const primary = mains.length ? mains : looseGuests;
     const minis = pictures.flatMap(({ room }, desk) => Array.from({ length: room }, (_, i) => ({
       desk,
       helper: i + 1,
@@ -7556,8 +7603,10 @@
     })));
     const cap3 = Math.min(zoom, height / HEIGHT);
     const lane = gap3 ? (width2 - gap3) / 2 : width2;
-    const splitRow = gap3 > 0 && (gap3 > 80 || (total(mains) + total(minis)) * cap3 > lane);
-    const { left, right } = splitRow && mains.length ? split(mains, minis, lane, cap3) : { left: [], right: [...mains, ...minis] };
+    const attached = (group) => group.flatMap((s) => [s, ...guestsByHost.get(s.desk) ?? []]);
+    const allMains = attached(primary);
+    const splitRow = gap3 > 0 && (gap3 > 80 || (total(allMains) + total(minis)) * cap3 > lane);
+    const { left, right } = splitRow && primary.length ? split(primary, minis, lane, cap3, guestsByHost) : { left: [], right: [...allMains, ...minis] };
     const scale = Math.min(cap3, lane / Math.max(1, total(left), total(right)));
     const places = [];
     const inset = Math.min(22, width2 * 0.045);
@@ -7589,31 +7638,37 @@
         const prev = ordered[i - 1], next2 = ordered[i + 1];
         const minX = prev?.side === seat.side ? prev.x + prev.units * scale : seat.side === "right" ? width2 - lane : 0;
         const maxX = next2?.side === seat.side ? next2.x : seat.side === "left" ? lane : width2;
-        const extra = Math.max(0, Math.min(8, (seat.x - minX) / scale));
-        seat.x -= extra * scale;
+        const factor = seat.factor ?? 1;
+        const sourceScale = scale * factor;
+        const extra = Math.max(0, Math.min(8, (seat.x - minX) / sourceScale));
+        seat.x -= extra * sourceScale;
         seat.start -= extra;
-        seat.units = Math.min(WIDTH - 8 + extra, (maxX - seat.x) / scale);
+        seat.units = Math.min((WIDTH - 8 + extra) * factor, (maxX - seat.x) / scale);
       }
     }
-    return { places, scale, y: height - HEIGHT * scale };
+    return { places, scale, y: height - HEIGHT * scale, height };
   }
   function compose(pictures, viewport2) {
     const layout2 = arrange(pictures, viewport2);
-    const { scale, y } = layout2;
+    const { scale } = layout2;
     const parts = [];
     const hits = [];
     let halos = 0;
     for (const slot2 of layout2.places) {
       const { start, units, x, desk, helper } = slot2;
+      const factor = slot2.factor ?? 1;
+      const slotScale = scale * factor;
+      const slotY = viewport2.height - HEIGHT * slotScale;
+      const rawUnits = units / factor;
       const picture6 = pictures[desk];
       let l = Infinity, t = Infinity, r3 = -Infinity, b = -Infinity;
       if (!helper && picture6.drawnHalo) halos++;
-      const layer = !helper && picture6.haloFrame !== void 0 ? haloLayer(picture6.parts, start, -y / scale) : void 0;
+      const layer = !helper && picture6.haloFrame !== void 0 ? haloLayer(picture6.parts, start, -slotY / slotScale) : void 0;
       const paint3 = ([left, top, w, h, color], interactive = true) => {
-        const a = Math.max(start, left), z = Math.min(start + units, left + w);
+        const a = Math.max(start, left), z = Math.min(start + rawUnits, left + w);
         if (z <= a) return;
-        const px = x + (a - start) * scale, py = y + top * scale;
-        const pw = (z - a) * scale, ph = h * scale;
+        const px = x + (a - start) * slotScale, py = slotY + top * slotScale;
+        const pw = (z - a) * slotScale, ph = h * slotScale;
         parts.push([px, py, pw, ph, color]);
         if (!interactive) return;
         l = Math.min(l, px);
@@ -7627,10 +7682,10 @@
       }
       if (!helper && picture6.reaction) {
         const origin = picture6.room * HELPER_WIDTH + 36;
-        l = x + (origin - start - 16) * scale;
-        r3 = l + 32 * scale;
-        t = y + 24 * scale;
-        b = y + HEIGHT * scale;
+        l = x + (origin - start - 16) * slotScale;
+        r3 = l + 32 * slotScale;
+        t = slotY + 24 * slotScale;
+        b = slotY + HEIGHT * slotScale;
       }
       if (!helper && picture6.unread) {
         const dot3 = picture6.room * HELPER_WIDTH + (picture6.haloFrame === void 0 ? 48 : 50);
@@ -7648,8 +7703,12 @@
   }
   function locate(layout2, x, y) {
     const slot2 = layout2.places.find((s) => x >= s.x && x < s.x + s.units * layout2.scale);
-    if (!slot2 || y < layout2.y || y >= layout2.y + HEIGHT * layout2.scale) return;
-    return { desk: slot2.desk, x: slot2.start + (x - slot2.x) / layout2.scale, y: (y - layout2.y) / layout2.scale };
+    if (!slot2) return;
+    const factor = slot2.factor ?? 1;
+    const slotScale = layout2.scale * factor;
+    const slotY = layout2.height - HEIGHT * slotScale;
+    if (y < slotY || y >= layout2.height) return;
+    return { desk: slot2.desk, x: slot2.start + (x - slot2.x) / slotScale, y: (y - slotY) / slotScale };
   }
 
   // vendor/busy-clawd/hooks/caps.ts
@@ -16292,6 +16351,176 @@
       right: Math.round(4 * win(t, 0.5, 0.85, 2, 2.3) + (happy ? 4 : 0))
     });
   }
+  var HEART_SM = [".#.#.", "#####", "#####", ".###.", "..#.."];
+  var HEART_LG = [".##.##.", "#######", "#######", ".#####.", "..###..", "...#..."];
+  function pixelHeart(cx, cy, big, color, shine) {
+    const rows = big ? HEART_LG : HEART_SM;
+    const x0 = q2(cx - rows[0].length / 2);
+    const y0 = q2(cy - rows.length / 2);
+    for (let j = 0; j < rows.length; j++) {
+      const row2 = rows[j];
+      for (let i = 0; i < row2.length; i++) {
+        if (row2[i] === "#") box3(x0 + i, y0 + j, 1, 1, color);
+      }
+    }
+    box3(x0 + 1, y0 + 1, 1, 1, shine);
+  }
+  function miniAllyClawd(x, y, lean, happy, blush2, armLift) {
+    const bx = q2(x + lean);
+    const by = q2(y);
+    box3(bx + 1.5, by + 10, 1.5, 3, CLAY2);
+    box3(bx + 4, by + 10, 1.5, 3, CLAY2);
+    box3(bx + 9.5, by + 10, 1.5, 3, CLAY2);
+    box3(bx + 12, by + 10, 1.5, 3, CLAY2);
+    box3(bx - 2, by + 4.5 - armLift, 2.5, 2, HAND2);
+    box3(bx + 14.5, by + 4.5 - armLift, 2.5, 2, HAND2);
+    box3(bx, by, 15, 10, CLAY2);
+    if (happy) {
+      box3(bx + 2.5, by + 3.5, 1, 1, INK2);
+      box3(bx + 3.5, by + 2.5, 1.5, 1, INK2);
+      box3(bx + 5, by + 3.5, 1, 1, INK2);
+      box3(bx + 8.5, by + 3.5, 1, 1, INK2);
+      box3(bx + 9.5, by + 2.5, 1.5, 1, INK2);
+      box3(bx + 11, by + 3.5, 1, 1, INK2);
+    } else {
+      box3(bx + 3, by + 3, 2, 2.5, INK2);
+      box3(bx + 9, by + 3, 2, 2.5, INK2);
+    }
+    if (blush2) {
+      box3(bx + 1, by + 5.5, 2, 1.5, "#ff8fab");
+      box3(bx + 11.5, by + 5.5, 2, 1.5, "#ff8fab");
+    }
+  }
+  function drawNuzzle(t) {
+    const arrive5 = ease3(t, 0.06, 0.82);
+    const depart = ease3(t, 2.82, 3.68);
+    const cuddled = win(t, 0.78, 1, 2.55, 2.82);
+    const sway = cuddled * Math.sin((t - 0.85) * 9);
+    const hopIn = t < 0.85 ? Math.max(0, Math.sin(arrive5 * Math.PI * 2)) * 5 : 0;
+    const hopTogether = bump6(t, 2.55, 2.9) * 3.5;
+    const hopOut = t > 2.82 && t < 3.7 ? Math.max(0, Math.sin(depart * Math.PI * 2)) * 5.5 : 0;
+    const mainLean = Math.round(cuddled * (2 + 0.6 * sway));
+    const happy = t >= 0.75 && t <= 3.55;
+    const mainHop = Math.round(hopTogether);
+    paint2.drop = -mainHop;
+    paint2.isBlinking = t > 3.65 && t < 3.8;
+    him3({
+      look: happy ? "happy" : "open",
+      ex: 2,
+      ey: cuddled > 0.2 ? 0 : -1,
+      lean: mainLean,
+      squash: Math.round(1.5 * bump6(t, 0.78, 1.05)),
+      left: hopTogether > 0.4 ? 4 : cuddled > 0.4 ? 1 : 0,
+      right: hopTogether > 0.4 ? 5 : cuddled > 0.4 ? 2 : 0
+    });
+    if (cuddled > 0.35) {
+      box3(15 + mainLean, 36.5 - mainHop, 2.5, 1.5, "#ff8fab");
+      box3(31 + mainLean, 36.5 - mainHop, 2.5, 1.5, "#ff8fab");
+    }
+    paint2.drop = 0;
+    if (t < 3.72) {
+      const miniX = t < 2.82 ? mix13(66, 39.5, arrive5) : mix13(39.5, 76, depart);
+      const miniY = 35 - hopIn - hopTogether - hopOut;
+      const miniLean = -cuddled * (2.2 - 0.6 * sway);
+      const armLift = hopTogether > 0.4 ? 2.5 : cuddled > 0.4 ? 1 : 0;
+      within2(0, 0, 82, 48, () => {
+        miniAllyClawd(miniX, miniY, miniLean, happy, cuddled > 0.35, armLift);
+      });
+    }
+    const hearts = [
+      [0.95, 1.35, 39, false, "#ff5c8a"],
+      [1.35, 1.45, 33, true, "#ff4d7d"],
+      [1.78, 1.35, 45, false, "#ff8fab"],
+      [2.45, 1.15, 38, true, "#ff5c8a"]
+    ];
+    for (const [start, span, hx, big, col] of hearts) {
+      const p = (t - start) / span;
+      if (p <= 0 || p >= 1) continue;
+      const y = mix13(24, 6, ease3(p, 0, 1));
+      const drift = Math.sin(p * Math.PI * 2) * 2;
+      within2(6, 2, 80, 46, () => {
+        pixelHeart(hx + drift, y, big, col, "#fff0f5");
+      });
+    }
+    if (t > 1 && t < 3.3) {
+      sparkle2(27, 15, bump6(t, 1.05, 1.85), sun2);
+      sparkle2(51, 13, bump6(t, 1.5, 2.3), glow2);
+      sparkle2(42, 9, bump6(t, 2.35, 3.15), sun2);
+    }
+  }
+  function drawPeek(t) {
+    const leanIn = win(t, 0.08, 0.72, 2.5, 2.88);
+    const noticed = win(t, 1.92, 2.08, 2.55, 2.82);
+    const caughtHop = bump6(t, 2.45, 2.78) * 3.5;
+    const innocent = win(t, 2.75, 2.95, 3.55, 3.85);
+    const scan = leanIn > 0.5 ? Math.sin((t - 0.7) * 6) : 0;
+    r2(66, 40, 6, 4, slate);
+    r2(63, 44, 12, 4, darkSlate);
+    r2(59, 23, 21, 17, darkSlate);
+    r2(60, 24, 19, 15, screenBg);
+    const scroll = Math.floor(t * 4) % 4;
+    within2(61, 25, 78, 38, () => {
+      box3(62, 26 + scroll * 0.5, 9, 1.5, mint2);
+      box3(62, 29.5 - scroll * 0.5, 13, 1.5, sky);
+      box3(62, 33 + scroll % 2 * 0.5, 10, 1.5, lightSlate);
+      if (Math.floor(t * 6) % 2 === 0) box3(73, 33, 2, 2, sun2);
+    });
+    const typingBob = noticed > 0.3 ? 0 : Math.floor(t * 10) % 2;
+    const allyX = 44;
+    const allyY = 35;
+    const allyLean = noticed > 0.3 ? -1 : 1;
+    within2(0, 0, 82, 48, () => {
+      const bx = q2(allyX + allyLean);
+      const by = q2(allyY);
+      box3(bx + 1.5, by + 10, 1.5, 3, CLAY2);
+      box3(bx + 4, by + 10, 1.5, 3, CLAY2);
+      box3(bx + 9.5, by + 10, 1.5, 3, CLAY2);
+      box3(bx + 12, by + 10, 1.5, 3, CLAY2);
+      box3(bx - 2, by + 4.5, 2.5, 2, HAND2);
+      box3(bx + 14.5, by + 4.5 - typingBob, 2.5, 2, HAND2);
+      box3(bx, by, 15, 10, CLAY2);
+      const eyeShift = noticed > 0.3 ? -1 : 1.5;
+      box3(bx + 3 + eyeShift, by + 3, 2, 2.5, INK2);
+      box3(bx + 9 + eyeShift, by + 3, 2, 2.5, INK2);
+    });
+    if (leanIn > 0.55 && noticed < 0.25) {
+      const qy = 14 + Math.round(Math.sin(t * 6));
+      within2(6, 4, 80, 44, () => {
+        box3(40, qy, 4, 1.5, sun2);
+        box3(43, qy + 1.5, 1.5, 2, sun2);
+        box3(41.5, qy + 3.5, 2, 1.5, sun2);
+        box3(41.5, qy + 6, 1.5, 1.5, glow2);
+      });
+    }
+    if (noticed > 0.25) {
+      const ey = 21 - Math.round(noticed * 2);
+      within2(6, 4, 80, 44, () => {
+        box3(51, ey, 2, 5, coral);
+        box3(51, ey + 6.5, 2, 2, sun2);
+      });
+    }
+    if (innocent > 0.2) {
+      const ny = mix13(22, 12, ease3(t, 2.75, 3.6));
+      within2(6, 4, 80, 44, () => {
+        box3(10, ny + 4, 3, 2, sky);
+        box3(12, ny, 1.5, 5, sky);
+        box3(13.5, ny, 3, 1.5, glow2);
+      });
+    }
+    const mainLean = Math.round(leanIn * 4);
+    paint2.drop = -Math.round(caughtHop);
+    paint2.isBlinking = t > 3.68 && t < 3.82;
+    him3({
+      look: innocent > 0.3 ? "happy" : "open",
+      ex: innocent > 0.2 ? -2 : 2,
+      ey: leanIn > 0.4 ? Math.round(scan * 0.8) : 0,
+      lean: mainLean,
+      squash: Math.round(1.5 * bump6(t, 2.38, 2.58)),
+      left: caughtHop > 0.5 ? 3 : 0,
+      right: caughtHop > 0.5 ? 4 : leanIn > 0.4 ? 2 : 0
+    });
+    paint2.drop = 0;
+  }
   function drawAgyReaction(t, scene2) {
     switch (scene2) {
       case "blueprint":
@@ -16311,6 +16540,12 @@
         break;
       case "shutter":
         drawShutter(t);
+        break;
+      case "nuzzle":
+        drawNuzzle(t);
+        break;
+      case "peek":
+        drawPeek(t);
         break;
     }
   }
@@ -16367,6 +16602,7 @@
     "Animated Antigravity companion": "Antigravity \u52A8\u753B\u4F19\u4F34",
     "Standing by": "\u7B49\u4F60\u56DE\u6765",
     "Waiting for a timer": "\u5B9A\u65F6\u7B49\u5F85\u4E2D\uFF0C\u6B63\u5728\u6253\u76F9",
+    "Background task running": "\u540E\u53F0\u4EFB\u52A1\u8FD0\u884C\u4E2D\uFF0C\u6253\u76F9\u7B49\u5F85",
     "Thinking": "\u6B63\u5728\u601D\u8003",
     "Paused": "\u5DF2\u6682\u505C",
     "Disconnected": "\u8FDE\u63A5\u4E2D\u65AD",
@@ -18740,12 +18976,14 @@
     motion: ["always", "still"].includes(raw.motion) ? raw.motion : "system"
   };
   var current = () => art.wearsAt(prefs.table, Date.now()).everyone ?? prefs.everyone;
+  var GUEST_SCALE = 5 / 8;
   var engine = new Engine(current(), prefs.choices, native || live, art);
   var seats = /* @__PURE__ */ new Map();
-  var actors = [{ engine, unread: false }];
+  var actors = [{ engine, seat: 0, unread: false }];
   var viewport = { width: 736, height: 128, gap: 192, zoom: 2 };
   var layout;
   var latest;
+  var seenReaction = 0;
   function changeCharacter(i) {
     prefs.character = i === 0 ? "clawd" : i === 1 ? "cloud" : "peach";
     const next2 = i === 0 ? clawd : cloud_exports;
@@ -18753,7 +18991,7 @@
       art = next2;
       engine = new Engine(current(), prefs.choices, false, art);
       seats.clear();
-      actors = [{ engine, unread: false }];
+      actors = [{ engine, seat: 0, unread: false }];
       if (latest) sync(latest);
     }
     last = "";
@@ -18763,14 +19001,15 @@
     panel(true);
   }
   var reduced = matchMedia("(prefers-reduced-motion: reduce)");
-  function configure(actor) {
-    actor.live.wants = current();
+  function configure(actor, guest3 = false) {
+    const everyone = current();
+    actor.live.wants = guest3 ? { ...everyone, him: everyone.minis[0] } : everyone;
     actor.live.chosen = prefs.choices;
-    actor.limit = prefs.limit;
+    actor.limit = guest3 ? 0 : prefs.limit;
     actor.still = prefs.motion === "still" || prefs.motion === "system" && reduced.matches;
   }
   function apply() {
-    for (const { engine: engine2 } of actors) configure(engine2);
+    for (const { engine: engine2, guest: guest3 } of actors) configure(engine2, !!guest3);
   }
   reduced.addEventListener("change", apply);
   apply();
@@ -18812,10 +19051,14 @@
   var width = 0;
   function render() {
     if (native) {
-      const pictures = actors.map(({ engine: engine2, unread }) => {
+      const seatIndex = /* @__PURE__ */ new Map();
+      actors.forEach((a, i) => seatIndex.set(a.seat, i));
+      const pictures = actors.map(({ engine: engine2, unread, guest: guest3, hostSeat }) => {
         engine2.advance();
-        if (art === clawd) return clawdPicture(engine2, unread, prefs.halo);
-        return { parts: engine2.draw(void 0, true), room: engine2.room, unread };
+        const base2 = art === clawd ? clawdPicture(engine2, unread, prefs.halo) : { parts: engine2.draw(void 0, true), room: engine2.room, unread };
+        if (!guest3) return base2;
+        const hostDesk = hostSeat !== void 0 ? seatIndex.get(hostSeat) : void 0;
+        return { ...base2, miniScale: GUEST_SCALE, hostDesk };
       });
       const hash2 = JSON.stringify(pictures);
       if (last === hash2) return;
@@ -18846,21 +19089,29 @@
     render();
   };
   function sync(d, hidden3 = false) {
-    const { desks, ...single } = d;
-    const group = native && prefs.parallel && desks?.length ? desks : [{ ...single, seat: 0, unread: false }];
+    const { desks, selectedSeat, ...single } = d;
+    const hosts = desks?.filter((s) => !s.guest) ?? [];
+    const host = selectedSeat === void 0 ? hosts.length === 1 ? hosts[0] : void 0 : hosts.find((s) => s.seat === selectedSeat);
+    const guests = host ? desks?.filter((s) => s.guest && s.hostSeat === host.seat) : void 0;
+    const group = native && prefs.parallel && desks?.length ? desks : native && host && guests?.length ? [host, ...guests] : [{ ...single, seat: 0, unread: false }];
     const next2 = /* @__PURE__ */ new Map();
+    let observed = seenReaction;
     actors = group.map((state) => {
-      const actor = seats.get(state.seat) ?? (next2.size === 0 && (seats.size === 0 || seats.has(0) || state.seat === 0) ? engine : new Engine(current(), prefs.choices, false, art));
+      const guest3 = state.guest === true;
+      const actor = seats.get(state.seat) ?? (!guest3 && next2.size === 0 && (seats.size === 0 || seats.has(0) || state.seat === 0) ? engine : new Engine(guest3 ? { ...current(), him: current().minis[0] } : current(), prefs.choices, guest3 && !hidden3, art));
       next2.set(state.seat, actor);
-      configure(actor);
-      actor.update(state);
+      configure(actor, guest3);
+      const reactions = state.reactions?.filter((e) => e.id > seenReaction);
+      for (const event of reactions ?? []) observed = Math.max(observed, event.id);
+      actor.update(reactions ? { ...state, reactions } : state);
       if (native && hidden3) {
         if (state.act !== "compact") actor.reactions.clear();
         const expected = Math.min(actor.limit, state.helpers.length);
         for (let i = 0; i < 150 && actor.room !== expected; i++) actor.advance();
       }
-      return { engine: actor, unread: state.unread === true };
+      return { engine: actor, seat: state.seat, unread: state.unread === true, guest: guest3, hostSeat: state.hostSeat };
     });
+    seenReaction = observed;
     seats = next2;
     engine = actors[0].engine;
     if (native) render();
@@ -18868,8 +19119,9 @@
   window.updateDoing = (d, hidden3 = false) => {
     latest = d;
     sync(d, hidden3);
-    get("status").textContent = localise(labels[d.act]);
-    canvas.setAttribute("aria-label", localise(labels[d.act]) + (native ? "\uFF0C\u70B9\u6309\u6325\u624B\u3002" : ". Click to wave."));
+    const label = d.act === "sleep" && !d.persistent && d.shell === "running" ? "Background task running" : labels[d.act];
+    get("status").textContent = localise(label);
+    canvas.setAttribute("aria-label", localise(label) + (native ? "\uFF0C\u70B9\u6309\u6325\u624B\u3002" : ". Click to wave."));
   };
   window.setParallel = (value) => {
     prefs.parallel = value;
