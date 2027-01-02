@@ -493,7 +493,7 @@ test('background run_command tracks task-N completion via SYSTEM_MESSAGE with mi
   }
 })
 
-test('all 6 Antigravity-exclusive triggers emit their reactions without setting persistent:true', async () => {
+test('plan, checklist, artifact, image and browser triggers emit their reactions without setting persistent:true', async () => {
   const env = makeEnv()
   const { get, stop } = startWatch({ brains: [env.brain] })
   try {

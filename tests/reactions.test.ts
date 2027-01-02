@@ -21,7 +21,7 @@ const engine = () => new Engine(clawd.NOBODY, {}, false, driver)
 
 const ALL_REACTION_KINDS: readonly ReactionKind[] = [
   'oops', 'shield', 'fixed', 'summary',
-  'blueprint', 'review', 'checklist', 'artifact', 'easel', 'shutter',
+  'blueprint', 'review', 'checklist', 'artifact', 'easel', 'shutter', 'nuzzle', 'peek',
 ]
 
 test('a burst plays one impact, a deflection and the recovery exactly once on the correct desk', () => {
@@ -75,7 +75,7 @@ test('command reactions fit the full 16 rows of headroom, stay flat and do not r
   }
 })
 
-test('all 10 reaction kinds stay inside bounds, keep stable hitboxes and never repack neighbors', () => {
+test('all reaction kinds stay inside bounds, keep stable hitboxes and never repack neighbors', () => {
   const other = engine()
   other.update(command)
   for (let i = 0; i < 80; i++) other.advance()
@@ -134,7 +134,7 @@ test('the folding press loops without claiming success, stamps once and yields t
   assert.equal(clawdPicture(actor).reaction, undefined)
 })
 
-test('reduced motion and the halo switch apply to the press, command reactions and all 6 Antigravity scenes', () => {
+test('reduced motion and the halo switch apply to the press, command reactions and all Antigravity scenes', () => {
   const states: Doing[] = [
     ...ALL_REACTION_KINDS.map((kind, i) => result(kind, i + 1, false, persistentCommand)),
     { ...persistentCommand, act: 'compact' },

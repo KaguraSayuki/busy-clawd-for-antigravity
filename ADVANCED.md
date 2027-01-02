@@ -63,8 +63,9 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 | `update_steps` (when `done` count rises, `steps.length >= 2`) | `checklist` reaction | Ticks off items on a clipboard with a green progress bar (4 s debounce, immediate when all done) |
 | `update_focus` | *(unchanged)* | Bookkeeping tool does not change the active pose |
 | `schedule` (`DurationSeconds` 5 s – 12 h) | `sleep` | Enables the flat gray Möbius halo (`#a5a5a5`, `persistent: true` while timer is active); woken by `USER_INPUT`, `SYSTEM_MESSAGE`, cancel, error, or new work |
-| `PLANNER_RESPONSE` (`DONE`, no `tool_calls`) | `done` | Celebrates ~4.4 s, then transitions to `idle` or keeps an `unread` dot until `last_user_view_time >= doneAt` (or `archived: true`, and `marked_as_unread` is not `true`) |
-| Background `run_command` (`task-N`) + `SYSTEM_MESSAGE` exit code | `shell: "running"` / `"completed"` / `"failed"` | Tracks per-task completion: green check when all succeed, red cross + mini `oops`/`shield`/`fixed` on failure or retry success |
+| `PLANNER_RESPONSE` (`DONE`, no `tool_calls`) | `done` or `sleep` | A detached job keeps the host visible with plain Zzz and a running terminal. A live scheduled timer owns the halo. With no remaining job or timer the host celebrates for about 4.4 s or until queued handoffs finish, then transitions to `idle` or keeps an `unread` dot until `last_user_view_time >= doneAt` (or `archived: true`, and `marked_as_unread` is not `true`) |
+| Background `run_command` (`task-N`) | `shell: "running"` | The host stays awake in the turn. A heartbeat refreshes the matching job. A new prompt keeps detached jobs. A fresh `manage_task` call triggers `peek` for `status` with a matching active `TaskId` or `list` with any active job. A peek can delay the nap for four seconds. Handoffs take priority and `done` clears the peek. A matching `manage_task` kill retires the job immediately. Once the batch ends the terminal can show completed, failed or stopped. |
+| External Codex CLI work | Mini guest beside its host on the native overlay | A directly attributable zero exit triggers a four-second Clawd nuzzle. Failures use `oops` or `shield`. An unknown or indirect success cannot trigger a nuzzle. |
 | Child brain dir (step 0 `SYSTEM_MESSAGE` with `sender=<parent-uuid>`) | Helper desk / nested mini | Up to 5 seated helpers (overflow shown as screen bars); leaves after ~2 min silence (30 min with open calls) |
 | Active parent receiving `SYSTEM_MESSAGE` (`sender=<child-uuid>`) | Incoming letter | Envelope animation from screen |
 | `CHECKPOINT` | `compact` + `summary` | Bookbinding press folds pages and stamps a green-check booklet (~4 s) |
@@ -76,8 +77,10 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 ## Data Scope & Privacy
 
 - Raw `transcript.jsonl` files contain prompts, source code, and command output. All parsing runs locally inside the Node worker.
-- Only structural fields (`type`, `status`, `created_at`, `step_index`, `tool_calls[].name`, `exit_code`, presence of `ArtifactMetadata`, `update_steps` done count, `invoke_subagent.TypeName`) and narrow regexes (`sender=<uuid>`, `"conversationId"`, background `task-N` exit codes, error classification) are inspected. Command retries are matched using in-memory SHA-256 digests only. No prompt text, command arguments, file paths, tool output, or conversation UUIDs cross the socket to the WebKit renderer.
+- The worker inspects structural fields and selected tool arguments locally. It tokenizes `run_command.CommandLine` without executing it, reads `manage_task.Action` and `TaskId`, and checks scheduling, checklist, artifact and subagent fields. It uses message headers to link background tasks and helpers. Raw command strings can remain in memory for active calls and jobs. Retry matching uses SHA-256 digests. No prompts, command arguments, file paths, tool output or conversation UUIDs are sent to the renderer.
 - Read receipts are read-only from `~/.gemini/antigravity/annotations/<uuid>.pbtxt` (sibling of `brain/`, capped at 64 KiB, cached by `mtime`/`size`, at most once every 700 ms per conversation). Only `last_user_view_time`, `marked_as_unread`, and `archived` are extracted via regex; conversation titles and other fields are ignored and never forwarded.
+- The worker looks for local Codex session logs only while tracking a detected CLI work invocation. It checks simple literal commands such as `codex exec` and `codex review`. Shell aliases, dynamic expressions and aggregate shell exit codes can be ambiguous. The worker scans today's and yesterday's `sessions/YYYY/MM/DD/*.jsonl` under `$CODEX_HOME` (default `~/.codex`). It checks directory and file types, reads candidate headers, and inspects bounded tails of matched root CLI logs (`source` is `exec` or `cli`). Session IDs and timestamps are used locally to check identity and timing. The renderer gets numeric desk relationships and coarse activity such as editing, browsing, compacting, pausing or waiting. It also gets animation state such as the usage-limit start time. No session IDs or raw log text are forwarded.
+- Timestamp matching assumes a shared clock and one new root log per launch. Unresolved matches stay in `ponder`. A resumed log can predate the launch. A sole unrelated CLI log can look like the expected one while that log is absent. Timestamps alone cannot prove ownership.
 - Runtime state under `~/.gemini/antigravity/plugin_data/busy-clawd-for-antigravity/` (or `PLUGIN_DATA`):
   - `crew.pid` — current worker PID
   - `crew.json` — anonymous status counters (`pid`, `display`, `act`, `agents`, `drawn`, `mains`, `halos`, `sleeping`, `unread`, `placement`)
@@ -89,9 +92,10 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 ## Environment Variables
 
 - `ANTIGRAVITY_HOME` — Override the default `~/.gemini/antigravity` root (scans only `$ANTIGRAVITY_HOME/brain`).
-- `PLUGIN_DATA` — Override runtime state directory (`crew.pid`, `crew.json`, `paused`).
-- `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` — Force the localhost browser view instead of the macOS overlay.
-- `BUSY_CLAWD_FOR_ANTIGRAVITY_TEST=1` — Launch the macOS helper in isolated test mode (never renders onscreen or writes `UserDefaults`).
+- CODEX_HOME — Override the default ~/.codex root scanned when an external Codex CLI work command is active.
+- PLUGIN_DATA — Override runtime state directory (crew.pid, crew.json, paused).
+- BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser — Force the localhost browser view instead of the macOS overlay.
+- BUSY_CLAWD_FOR_ANTIGRAVITY_TEST=1 — Launch the macOS helper in isolated test mode (never renders onscreen or writes UserDefaults).
 
 ## Standalone CLI Modes
 
@@ -105,10 +109,10 @@ node dist/cli.mjs preview
 
 ## Architecture
 
-- `src/events.ts`, `src/receipts.ts`, `src/command-results.ts` — Antigravity transcript scanner, state machine, background `task-N` tracking, in-memory SHA-256 command retry matching, subagent/nested helper linking, sleep recovery, and `annotations/*.pbtxt` read/archive receipt parser.
+- `src/events.ts`, `src/codex-guest.ts`, `src/receipts.ts`, `src/command-results.ts` — Antigravity transcript scanner, state machine, background `task-N` tracking, in-memory SHA-256 command retry matching, subagent/nested helper linking, sleep recovery, and `annotations/*.pbtxt` read/archive receipt parser.
 - `src/plugin.ts` — Single-instance worker, lockfile management, Unix socket bridge, and browser fallback launcher.
 - `src/cli.ts` — Standalone CLI entry (`desktop`, `terminal`, `preview`).
-- `src/web.ts`, `src/engine.ts`, `src/stage.ts`, `src/desktop-art.ts`, `src/reactions.ts`, `src/command-art.ts`, `src/press-art.ts`, `src/agy-art.ts`, `src/halo.ts`, `src/zh.ts`, `src/art/*` — Pixel-art engine, reaction animations (command, press compaction, and 6 Antigravity-exclusive scenes), composer multi-desk layout, wardrobe, crews, schedule, and Chinese localization.
+- `src/web.ts`, `src/engine.ts`, `src/stage.ts`, `src/desktop-art.ts`, `src/reactions.ts`, `src/command-art.ts`, `src/press-art.ts`, `src/agy-art.ts`, `src/halo.ts`, `src/zh.ts`, `src/art/*` — Pixel-art engine, reaction animations (command, press compaction, Antigravity tool scenes and the Codex handoff), composer multi-desk layout, wardrobe, crews, schedule, and Chinese localization.
 - `native/BusyClawdForAntigravity.swift`, `native/Composer.swift`, `native/Info.plist` — macOS floating overlay and Accessibility composer probe.
 - `plugins/busy-clawd-for-antigravity/` — Self-contained Antigravity plugin (`plugin.json`, `hooks.json`, `scripts/start.sh`, `skills/`, `assets/`, `runtime/`).
 - `vendor/busy-clawd/` — Upstream Clawd pixel-art renderer and license.

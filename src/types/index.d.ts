@@ -13,7 +13,8 @@ export type Shell = 'running' | 'completed' | Cut
 export type ReactionKind =
   | 'oops' | 'shield' | 'fixed' | 'summary'
   | 'blueprint' | 'review' | 'checklist' | 'artifact' | 'easel' | 'shutter'
-export type Reaction = { id: number; kind: ReactionKind; mini: boolean }
+  | 'nuzzle' | 'peek'
+export type Reaction = { id: number; kind: ReactionKind; mini: boolean; handoff?: true }
 /** A message: to the agent of his own that has this number, or else a letter to or from another session. */
 export type Mail = { id: number; way: 'out' | 'in'; to?: number }
 /**
@@ -54,8 +55,8 @@ export type Activity = {
 }
 
 /** A seat is a process-local animation identity, never a conversation ID. */
-export type Desk = Activity & { seat: number; unread?: boolean }
-export type Doing = Activity & { desks?: readonly Desk[] }
+export type Desk = Activity & { seat: number; unread?: boolean; guest?: boolean; hostSeat?: number }
+export type Doing = Activity & { desks?: readonly Desk[]; selectedSeat?: number }
 
 /** What someone has on: a thing in each slot, by the name it has in `wardrobe.ts`, or nothing in it. */
 export type Look = { hat?: string; clothes?: string; accessory?: string }
