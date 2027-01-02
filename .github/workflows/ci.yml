@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Keep LF line endings
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install (runs npm run build)
+        run: npm ci
+      - name: Committed bundles match source
+        shell: bash
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --porcelain
+            git --no-pager diff --stat
+            echo "::error::Committed runtime bundles are out of date. Run 'npm run build' and commit the result."
+            exit 1
+          fi
+      - run: npm run check
+      - run: npm test
+      - run: node scripts/plugin-check.mjs
+
+  binary-guard:
+    name: no hand-built binaries
+    if: github.event_name == 'pull_request' && github.head_ref != 'ci/rebuild-native-binaries'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Reject changes to CI-built binaries
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE"...HEAD -- \
+            'plugins/busy-clawd-for-antigravity/runtime/BusyClawdForAntigravity.exe' \
+            'plugins/busy-clawd-for-antigravity/runtime/*.dll' \
+            'plugins/busy-clawd-for-antigravity/runtime/Busy Clawd for Antigravity.app' \
+            'plugins/busy-clawd-for-antigravity/scripts/hook.exe')
+          if [ -n "$changed" ]; then
+            echo "$changed"
+            echo "::error::Native binaries are built by the 'Native binaries' workflow. Please revert these files and change only the sources; CI opens a rebuild PR after your change is merged."
+            exit 1
+          fi

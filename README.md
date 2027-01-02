@@ -152,6 +152,7 @@
 
 - **macOS**：需要 **macOS 12+** 和 **Node.js 20+**（例如 `brew install node`；macOS 版 Antigravity 不自带 Node）。仓库已内置 Apple Silicon 和 Intel 双架构的 macOS 浮窗程序，无需安装 Xcode。
 - **Windows**：需要 **Windows 10 (1607+) / Windows 11 (x64)** 和 **Microsoft Edge WebView2 Runtime**（Windows 11 / Edge 已自带）。仓库已内置原生透明浮窗程序与钩子启动器，优先使用系统 Node.js 20+，未安装时自动回退至 Antigravity 内置 Electron Node 运行时（`ELECTRON_RUN_AS_NODE=1`），无需安装 Visual Studio；插件后台在缺少 WebView2 Runtime 时会自动回退到浏览器视图。
+- 仓库内置的 macOS / Windows 程序均由 GitHub Actions 从源码构建，并附带构建来源证明，可用 `gh attestation verify <文件路径> --repo KaguraSayuki/busy-clawd-for-antigravity` 校验（详见 [ADVANCED.md](ADVANCED.md)）。
 
 ```sh
 git clone https://github.com/KaguraSayuki/busy-clawd-for-antigravity

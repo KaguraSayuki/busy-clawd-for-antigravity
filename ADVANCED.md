@@ -130,6 +130,19 @@ node scripts/plugin-check.mjs
 agy plugin validate plugins/busy-clawd-for-antigravity --strict
 ```
 
+## Continuous integration & native binaries
+
+- **CI workflow (`.github/workflows/ci.yml`)**: Runs typecheck (`npm run check`), unit tests (`npm test`), and `node scripts/plugin-check.mjs` on Ubuntu, macOS, and Windows, and fails if the committed runtime bundles (`plugins/busy-clawd-for-antigravity/runtime/`) differ from `npm run build`.
+- **Native binaries workflow (`.github/workflows/native.yml`)**: Builds the universal macOS `.app` bundle and the Windows host (`BusyClawdForAntigravity.exe`) and hook launcher (`hook.exe`) from source (with the official Microsoft Edge WebView2 NuGet SDK pinned by SHA-256), runs the Windows host `--smoke-test`, and on `main` or manual dispatch attests build provenance and opens a `build: rebuild native binaries` PR from `ci/rebuild-native-binaries`.
+- **Contributor PRs**: Do not commit hand-built native binaries (`.exe`, `.dll`, or `Busy Clawd for Antigravity.app`). The `binary-guard` CI job rejects PRs that modify those files; modify only the source files under `native/` or `native-win/`, and CI will open a rebuild PR after your change is merged.
+- **Verify build provenance**:
+
+```sh
+gh attestation verify "plugins/busy-clawd-for-antigravity/runtime/BusyClawdForAntigravity.exe" --repo KaguraSayuki/busy-clawd-for-antigravity
+gh attestation verify "plugins/busy-clawd-for-antigravity/scripts/hook.exe" --repo KaguraSayuki/busy-clawd-for-antigravity
+gh attestation verify "plugins/busy-clawd-for-antigravity/runtime/Busy Clawd for Antigravity.app/Contents/MacOS/BusyClawdForAntigravity" --repo KaguraSayuki/busy-clawd-for-antigravity
+```
+
 Inspect live emissions against your real local brain directories (~5 s):
 
 ```sh
