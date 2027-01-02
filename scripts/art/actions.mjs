@@ -1,5 +1,5 @@
-// Render smooth 320x196 GIFs for v0.2.0 reactions (press-compact, command reactions,
-// nap-timer with flat gray halo, and all 6 Antigravity-exclusive scenes).
+// Render smooth 320x196 GIFs for reactions (press-compact, command reactions,
+// nap-timer with flat gray halo, and all 8 Antigravity-exclusive scenes).
 import { mkdirSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { Engine, idle } from '../../src/engine.ts'
@@ -83,6 +83,22 @@ function captureReaction(kind, baseDoing, leadSteps = 12, tailSteps = 16) {
   return renderSequence(seq)
 }
 
+function capturePureReaction(kind, baseDoing, endPauseFrames = 0) {
+  const e = makeEngine()
+  e.update(baseDoing)
+  for (let i = 0; i < 60; i++) e.advance()
+  const seq = []
+  const triggered = { ...baseDoing, reactions: [{ id: 1, kind, mini: false }] }
+  e.update(triggered)
+  for (let i = 0; i < 120; i++) {
+    e.update(triggered)
+    if (i % 2 === 0) seq.push(compose([clawdPicture(e, false, false)], VIEW).parts)
+    e.advance()
+  }
+  for (let k = 0; k < endPauseFrames; k++) seq.push(seq[seq.length - 1])
+  return renderSequence(seq)
+}
+
 function capturePressCompact() {
   const e = makeEngine()
   const folding = { ...idle, act: 'compact', task: 'command', computer: 1, isCompacted: false }
@@ -159,6 +175,12 @@ export async function renderActions() {
     await gif(name, captureReaction(kind, base, 6, 10), WIDTH, HEIGHT, 60)
     console.log(`Rendered docs/${name}.gif`)
   }
+
+  await gif('actions/peek', capturePureReaction('peek', { ...idle, act: 'think', task: 'command', computer: 1, shell: 'running' }), WIDTH, HEIGHT, 60)
+  console.log('Rendered docs/actions/peek.gif')
+
+  await gif('actions/nuzzle', capturePureReaction('nuzzle', thinkBase, 4), WIDTH, HEIGHT, 60)
+  console.log('Rendered docs/actions/nuzzle.gif')
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
