@@ -21,11 +21,12 @@ try {
         $existingCore = Join-Path $runtimeDir "Microsoft.Web.WebView2.Core.dll"
         $existingWin = Join-Path $runtimeDir "Microsoft.Web.WebView2.WinForms.dll"
         $existingLoader = Join-Path $runtimeDir "WebView2Loader.dll"
-        if ((Test-Path $existingCore) -and (Test-Path $existingWin) -and (Test-Path $existingLoader)) {
+        $existingLicense = Join-Path $runtimeDir "WebView2-LICENSE.txt"
+        if ((Test-Path $existingCore) -and (Test-Path $existingWin) -and (Test-Path $existingLoader) -and (Test-Path $existingLicense)) {
             $wvCore = $existingCore
             $wvWin = $existingWin
             $wvLoader = $existingLoader
-            $wvLicense = Join-Path $runtimeDir "WebView2-LICENSE.txt"
+            $wvLicense = $existingLicense
         } else {
             $tempBuild = Join-Path ([System.IO.Path]::GetTempPath()) ("busy-clawd-wv2-" + [System.Guid]::NewGuid().ToString("N").Substring(0, 8))
             New-Item -ItemType Directory -Force -Path $tempBuild | Out-Null
@@ -49,9 +50,10 @@ try {
         Copy-Item $wvCore (Join-Path $runtimeDir "Microsoft.Web.WebView2.Core.dll") -Force
         Copy-Item $wvWin (Join-Path $runtimeDir "Microsoft.Web.WebView2.WinForms.dll") -Force
         Copy-Item $wvLoader (Join-Path $runtimeDir "WebView2Loader.dll") -Force
-        if (Test-Path $wvLicense) {
-            Copy-Item $wvLicense (Join-Path $runtimeDir "WebView2-LICENSE.txt") -Force
+        if (-not (Test-Path $wvLicense)) {
+            throw "Missing WebView2 LICENSE.txt in SDK at $wvLicense"
         }
+        Copy-Item $wvLicense (Join-Path $runtimeDir "WebView2-LICENSE.txt") -Force
         $wvCore = Join-Path $runtimeDir "Microsoft.Web.WebView2.Core.dll"
         $wvWin = Join-Path $runtimeDir "Microsoft.Web.WebView2.WinForms.dll"
     }

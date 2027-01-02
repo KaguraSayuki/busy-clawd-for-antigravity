@@ -1,6 +1,7 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, readdirSync } from 'node:fs'
+import { closeSync, fstatSync, readSync, readdirSync } from 'node:fs'
+import { openChecked, plainDirectory, plainFile } from './checked-reader.ts'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { CommandResults } from './command-results.ts'
 import { receiptReader, sinceMarker } from './receipts.ts'
 import type { Act, Cut, Desk, Doing, Mail, OwnWork, Reaction, Shell, Spent } from './types'
@@ -475,10 +476,11 @@ function discover(roots: readonly string[], since: number): Discovered[] {
   const out: Discovered[] = []
   for (const root of roots) {
     try {
+      if (!plainDirectory(root)) continue
       for (const entry of readdirSync(root, { withFileTypes: true })) {
         if (!entry.isDirectory() || !UUID_RE.test(entry.name)) continue
         const path = join(root, entry.name, '.system_generated', 'logs', 'transcript.jsonl')
-        const stat = lstatSync(path, { throwIfNoEntry: false })
+        const stat = plainFile(dirname(root), path)
         if (stat?.isFile() && stat.mtimeMs >= since) {
           out.push({ path, id: entry.name, root, mtime: stat.mtimeMs, size: stat.size })
         }
@@ -491,14 +493,14 @@ function discover(roots: readonly string[], since: number): Discovered[] {
 // Inspect a transcript's first line (to skip subagents) and last 64 KiB line to
 // determine if the conversation ended cleanly with a final PLANNER_RESPONSE.
 type FinishCache = Map<string, { mtime: number; size: number; doneAt: number | undefined }>
-function lastFinish(path: string, mtime: number, size: number, cache: FinishCache): number | undefined {
+function lastFinish(root: string, path: string, mtime: number, size: number, cache: FinishCache): number | undefined {
   const cached = cache.get(path)
   if (cached && cached.mtime === mtime && cached.size === size) return cached.doneAt
 
   let doneAt: number | undefined
   let fd: number | undefined
   try {
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    fd = openChecked(dirname(root), path)
     const stat = fstatSync(fd)
     const readChunk = (offset: number, max: number) => {
       const len = Math.max(0, Math.min(max, stat.size - offset))
@@ -534,7 +536,8 @@ function lastFinish(path: string, mtime: number, size: number, cache: FinishCach
       }
     }
   } catch {
-    doneAt = undefined
+    cache.delete(path)
+    return undefined
   } finally {
     if (fd !== undefined) {
       try { closeSync(fd) } catch { /* ignore */ }
@@ -569,14 +572,14 @@ function update(
   nextReaction: () => number,
   limit: number,
 ) {
-  const info = lstatSync(path, { throwIfNoEntry: false })
+  const info = plainFile(dirname(root), path)
   if (!info?.isFile()) return
   const old = now - info.mtimeMs > STALE
   const recover = !previous && old
   if (old && previous &&
       !(previous.inode === info.ino && pending(previous, now) && fresh(previous, now, limit))) return
   if (previous && previous.size === info.size && previous.inode === info.ino && previous.mtime === info.mtimeMs) return previous
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  const fd = openChecked(dirname(root), path)
   try {
     const { size, mtimeMs: mtime, ino: inode } = fstatSync(fd)
     const chunk = (offset: number, max = TAIL) => {
@@ -746,7 +749,7 @@ export function watch(options: WatchOptions, emit: (doing: Doing) => void): () =
       const seenIds = new Set<string>()
       for (const item of finished) {
         seenIds.add(item.id)
-        const doneAt = lastFinish(item.path, item.mtime, item.size, finishCache)
+        const doneAt = lastFinish(item.root, item.path, item.mtime, item.size, finishCache)
         if (doneAt !== undefined) recentFinishes.set(item.id, { root: item.root, doneAt })
         else recentFinishes.delete(item.id)
       }

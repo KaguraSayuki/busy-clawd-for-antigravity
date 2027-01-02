@@ -9,7 +9,7 @@
 ## 安装
 
 - **macOS**：需要 **macOS 12+** 和 **Node.js 20+**（例如通过 Homebrew 安装 `brew install node`，也支持 NVM / Volta / fnm / mise / asdf）。macOS 版 Antigravity 应用本身不内置 Node，启动脚本会依次查找 `/opt/homebrew/bin/node`、`/usr/local/bin/node`、`/usr/bin/node`、`PATH` 以及常见版本管理器目录。仓库已预编译 Apple Silicon 与 Intel 双架构的 macOS 浮窗程序，安装插件时无需 Xcode 或 npm。
-- **Windows**：需要 **Windows 10/11 (x64)** 与 **Microsoft Edge WebView2 Runtime**（Windows 11 和 Edge 均自带）。仓库已预编译原生透明浮窗程序 `BusyClawdForAntigravity.exe` 与快速钩子启动器 `hook.exe`；启动器优先复用 Antigravity 内置 Electron Node 运行时（`ELECTRON_RUN_AS_NODE=1`，也支持系统 `node.exe` 或 `BUSY_CLAWD_NODE`），无需额外安装 Node.js 或 Visual Studio。Windows 版通过 UI Automation 实时定位输入框，无需单独授予系统辅助功能权限，系统托盘图标和右键菜单还提供垂直位置微调与「切到其他窗口时保持显示」选项。
+- **Windows**：需要 **Windows 10 (1607+) / Windows 11 (x64)** 与 **Microsoft Edge WebView2 Runtime**（Windows 11 和 Edge 均自带）。仓库已预编译原生透明浮窗程序 `BusyClawdForAntigravity.exe` 与快速钩子启动器 `hook.exe`；启动器优先查找系统 Node.js 20+（含 `PATH`、Volta、fnm、mise、NVM），未找到时回退复用 Antigravity 内置 Electron Node 运行时（`ELECTRON_RUN_AS_NODE=1`，也支持 `BUSY_CLAWD_NODE`），无需额外安装 Visual Studio；插件后台若在初始化阶段缺少 WebView2 Runtime 会自动回退到浏览器视图（独立命令行模式请显式设置 `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser`）。Windows 版通过 UI Automation 实时定位输入框，无需单独授予系统辅助功能权限，系统托盘图标和右键菜单还提供垂直位置微调（DIP）与「切到其他窗口时保持显示」选项。
 
 ```sh
 git clone https://github.com/KaguraSayuki/busy-clawd-for-antigravity
@@ -50,7 +50,7 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 - **大小 1×、1.5×、2×、3×、4×**：调整绘制倍率，空间不足时自动缩小。
 - **退出 Busy Clawd for Antigravity**：退出浮窗与后台监听器，并在数据目录写入 `paused` 标记。当前会话后续模型调用不会重新拉起它，直到下一次新对话触发 `SessionStart` 才清除标记并恢复。
 
-### 辅助功能权限（可选）
+### 辅助功能权限（可选，仅 macOS）
 
 不授予辅助功能权限也能正常使用（按窗口尺寸估算贴靠位置）。如需精确跟随输入框上沿，请手动为已安装路径下的应用授权：
 
@@ -105,10 +105,10 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 - **已读回执（只读）**：并行模式下，监听器还会只读检查同级目录 `~/.gemini/antigravity/annotations/<uuid>.pbtxt`（单文件上限 64 KiB，按 `mtime` / `size` 缓存，单对话每 700 毫秒最多检查一次），仅通过正则提取 `last_user_view_time`、`marked_as_unread` 与 `archived`，**忽略对话标题及其他字段**，也不写入或修改任何注释文件。已归档（`archived: true`）的对话会立即撤下红点。数据目录中的空文件 `parallel-since` 以修改时间记录首次启用时刻，使重启后可恢复最近 12 小时内未读的对话，同时避免导入历史积压对话。若某对话尚无对应 `.pbtxt` 文件，则回退为仅在当前运行期观察到工作完成后显示红点。
 - **扫描边界与隐私**：最多追踪最近 48 份日志，单文件仅读取末尾 512 KiB（首次启动及每约 10 秒向前回溯 12 小时，对超过 10 分钟的旧日志仅检查末尾 64 KiB 以恢复未到期的定时打盹与最近完成的未读对话）。原始 `transcript.jsonl` 包含提示词、源码和命令输出，所有解析均在本机完成：代码仅解析步骤类型、状态、时间戳、`step_index`、工具名、退出码、是否携带 `ArtifactMetadata`、`update_steps` 完成计数以及 `invoke_subagent.TypeName`；重试识别仅在内存中对规范化命令计算 SHA-256 哈希；仅对正文中 `sender=<uuid>`、子代理 `conversationId`、后台任务 `task-N` 退出码及错误类型做正则匹配。**不向浮窗传递任何提示词、标题、命令文本、代码、路径、输出内容或对话 UUID**，小助手仅使用进程内递增数字编号。
 - **进程通信与本地状态**：
-  - 后台监听器与 macOS 浮窗通过 `/private/tmp/busy-clawd-for-antigravity.XXXXXX/crew` 一次性私有 Unix 套接字通信，不监听任何 TCP 端口（Linux 浏览器回退模式仅在 `127.0.0.1` 随机端口和随机路径前缀下提供服务）。
-  - 运行状态保存在 `~/.gemini/antigravity/plugin_data/busy-clawd-for-antigravity/`（或 `PLUGIN_DATA`），仅含 `crew.pid`、`paused`、`parallel-since` 和 `crew.json`（只记录 `pid`、`display`、`act`、`agents`、`drawn`、`mains`、`halos`、`sleeping`、`unread`、`placement`，不写入对话 ID、文本或坐标）。
-  - 衣柜、角色、倍率与布局偏好保存在 macOS `UserDefaults`（域 `io.github.kagurasayuki.busy-clawd-for-antigravity`）。
-- **定位权限边界**：辅助功能探针仅针对前台 Antigravity 窗口，启用 Electron 的 `AXManualAccessibility` 后只查询控件角色、层级与屏幕边界；不读取输入框文本、选区或窗口标题，不截屏，不模拟任何键鼠输入。
+  - 后台监听器与原生浮窗之间：macOS 通过 `/private/tmp/busy-clawd-for-antigravity.XXXXXX/crew` 一次性私有 Unix 套接字通信，Windows 通过匿名 stdin/stdout 管道通信，原生浮窗模式不监听任何 TCP 端口（Linux 浏览器模式或 Windows 插件 WebView2 不可用回退时，仅在 `127.0.0.1` 随机端口和随机路径前缀下提供服务）。
+  - 运行状态保存在 `~/.gemini/antigravity/plugin_data/busy-clawd-for-antigravity/`（或 `PLUGIN_DATA`），含 `crew.pid`、`paused`、`parallel-since` 和 `crew.json`（只记录 `pid`、`display`、`act`、`agents`、`drawn`、`mains`、`halos`、`sleeping`、`unread`、`placement`，不写入对话 ID、文本或坐标）；Windows 版额外在该目录保存本地偏好 `win-prefs.json` 与 WebView2 运行数据目录 `webview2/`（测试/冒烟模式使用退出即清理的临时目录，不读写用户偏好）。
+  - macOS 版衣柜、角色、倍率与布局偏好保存在 `UserDefaults`（域 `io.github.kagurasayuki.busy-clawd-for-antigravity`）。
+- **定位权限边界**：定位探针仅针对前台 Antigravity 窗口（macOS 启用 Electron 的 `AXManualAccessibility`，Windows 使用 UI Automation），只查询控件角色、层级与屏幕边界；不读取输入框文本、选区或窗口标题，不截屏，不模拟任何键鼠输入。
 - **生命周期与超时**：
   - 结束动画保留约 4.4 秒，用量受限动画保留约 12 秒。
   - 普通子代理静默约 2 分钟后退出；存在未结束工具调用或后台任务时最长保留 30 分钟；定时打盹最长支持 12 小时。

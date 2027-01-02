@@ -1,4 +1,5 @@
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, mkdirSync, readSync, writeFileSync } from 'node:fs'
+import { openChecked, plainFile } from './checked-reader.ts'
 import { dirname, join } from 'node:path'
 
 export type Receipt = { viewMs: number; markedUnread: boolean }
@@ -27,7 +28,7 @@ export function receiptReader() {
     const cached = cache.get(path)
     if (cached && now < cached.next) return cached.receipt
 
-    const info = lstatSync(path, { throwIfNoEntry: false })
+    const info = plainFile(dirname(brainRoot), path)
     if (!info?.isFile() || info.size > MAX_BYTES) {
       if (cache.size >= MAX_CACHE && !cached) cache.delete(cache.keys().next().value!)
       cache.set(path, { next: now + CACHE_TTL, mtimeMs: 0, size: -1, receipt: undefined })
@@ -41,7 +42,7 @@ export function receiptReader() {
     let receipt: Receipt | undefined
     let fd: number | undefined
     try {
-      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+      fd = openChecked(dirname(brainRoot), path)
       const stat = fstatSync(fd)
       if (stat.isFile() && stat.size <= MAX_BYTES) {
         const buf = Buffer.allocUnsafe(stat.size)
@@ -67,8 +68,9 @@ export function receiptReader() {
         }
       }
     } catch {
-      // Missing, locked, or unreadable annotation is not a read receipt.
-      receipt = cached?.receipt
+      // Keep a previous value temporarily, without committing unread metadata.
+      if (cached) cached.next = now + CACHE_TTL
+      return cached?.receipt
     } finally {
       if (fd !== undefined) {
         try { closeSync(fd) } catch { /* ignore */ }

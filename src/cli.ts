@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, statSync } from 'node:fs'
+import { createInterface } from 'node:readline'
 import { brainRoots, watch } from './events'
 import { demo } from './engine'
 import { styleFor } from './art/cells'
@@ -35,6 +36,10 @@ Crew names: ${Object.keys(CREWS).join(', ')}`
 const root = fileURLToPath(new URL('../', import.meta.url))
 const dist = join(root, 'dist')
 
+function windowsPowerShell() {
+  return join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+}
+
 function main() {
   const { values: v, positionals } = parseArgs({
     allowPositionals: true,
@@ -55,21 +60,25 @@ function main() {
   const html = join(dist, 'index.html')
 
   if (cmd === 'preview') {
-    const [tool, ...args] = process.platform === 'darwin'
-      ? ['open']
-      : process.platform === 'win32'
-        ? ['cmd', '/c', 'start', '']
-        : ['xdg-open']
-    const open = spawnSync(tool, [...args, html])
+    // Keep the path out of any shell program text. cmd /c expands %VAR% and
+    // interprets metacharacters in otherwise valid, whitespace-free filenames.
+    const open = process.platform === 'win32'
+      ? spawnSync(windowsPowerShell(), [
+          '-NoProfile', '-NonInteractive', '-Command',
+          'Start-Process -FilePath $env:BUSY_CLAWD_PREVIEW -ErrorAction Stop',
+        ], { windowsHide: true, env: { ...process.env, BUSY_CLAWD_PREVIEW: html } })
+      : spawnSync(process.platform === 'darwin' ? 'open' : 'xdg-open', [html])
     if (open.status !== 0) throw Error('Open the local file ' + html)
     return
   }
 
+  let parallel = true, pinned = false
   const watchOpts = {
     brains: brainRoots(v.home),
     session: v.session,
     pendingMs: 30 * 60_000,
-    parallel: () => true,
+    pinCurrent: () => pinned,
+    parallel: () => parallel,
   }
   const feed = (send: (d: Doing) => void) => v.demo ? demo(send) : watch(watchOpts, send)
 
@@ -103,22 +112,37 @@ function main() {
   if (process.platform === 'win32') {
     const pluginRuntime = join(root, 'plugins', 'busy-clawd-for-antigravity', 'runtime')
     const host = join(pluginRuntime, 'BusyClawdForAntigravity.exe')
-    const sources = ['Program.cs', 'Composer.cs', 'Hook.cs'].map(name => join(root, 'native-win', name))
-    if (!existsSync(host) || sources.some(source => existsSync(source) && statSync(host).mtimeMs < statSync(source).mtimeMs)) {
+    const builder = join(root, 'scripts', 'build-win.ps1')
+    const sources = ['Program.cs', 'Composer.cs', 'app.manifest'].map(name => join(root, 'native-win', name))
+    // npm installs have the prebuilt runtime but no build scripts. Extraction
+    // timestamps are meaningful only for developers working in a source checkout.
+    if (!existsSync(builder) && !existsSync(host)) throw Error('Windows companion missing. Reinstall the package.')
+    if (existsSync(builder) && (!existsSync(host) || sources.some(source =>
+        existsSync(source) && statSync(host).mtimeMs < statSync(source).mtimeMs))) {
       console.error('Building the Windows companion…')
-      const result = spawnSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(root, 'scripts', 'build-win.ps1')], { stdio: 'inherit' })
+      const result = spawnSync(windowsPowerShell(), ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', builder], { stdio: 'inherit', windowsHide: true })
       if (result.status !== 0) throw Error('Windows build failed. Ensure .NET Framework 4.x csc.exe is available.')
     }
     const runtimeDir = existsSync(html) ? dist : pluginRuntime
-    const child = spawn(host, ['--plugin-bridge', '--runtime', runtimeDir], { stdio: ['pipe', 'ignore', 'inherit'] })
+    const child = spawn(host, ['--plugin-bridge', '--runtime', runtimeDir], { stdio: ['pipe', 'pipe', 'inherit'] })
     const stop = feed(d => {
       if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
         try { child.stdin.write(JSON.stringify(d) + '\n') } catch { /* closing */ }
       }
     })
+    const lines = createInterface({ input: child.stdout })
+    lines.on('error', () => { stop(); child.stdin.end(); process.exitCode = 1 })
+    lines.on('line', line => {
+      let ack: Record<string, unknown>
+      try { ack = JSON.parse(line) } catch { return }
+      if (!ack || typeof ack !== 'object') return
+      if (ack.quit === true) { stop(); child.stdin.end() }
+      if (typeof ack.pin === 'boolean') pinned = ack.pin
+      if (typeof ack.parallel === 'boolean') parallel = ack.parallel
+    })
     child.stdin.on('error', stop)
     child.on('error', e => { stop(); console.error(e.message); process.exitCode = 1 })
-    child.on('exit', code => { stop(); process.exitCode = code ?? 0 })
+    child.on('close', code => { stop(); process.exitCode = process.exitCode || (code ?? 1) })
     for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.once(signal, () => { stop(); child.stdin.end() })
     return
   }

@@ -6,7 +6,7 @@ Chinese setup guide: [DESKTOP.zh-CN.md](DESKTOP.zh-CN.md) · Overview: [README.m
 
 **Requirements:**
 - **macOS 12+** and **Node.js 20+** (e.g. `brew install node`; macOS Antigravity does not bundle Node). The repository ships a prebuilt universal (`arm64` + `x86_64`) macOS app bundle, so Xcode is not required for installation.
-- **Windows 10/11 (x64)** with **Microsoft Edge WebView2 Runtime** (preinstalled on Windows 11 / Edge). The repository ships a prebuilt native WebView2 transparent overlay (`BusyClawdForAntigravity.exe`) and fast hook launcher (`hook.exe`) that uses Antigravity's bundled Electron Node runtime (`ELECTRON_RUN_AS_NODE=1`) or system `node.exe`, so neither Visual Studio nor a separate Node.js install is required.
+- **Windows 10 (1607+) / Windows 11 (x64)** with **Microsoft Edge WebView2 Runtime** (preinstalled on Windows 11 / Edge). The repository ships a prebuilt native WebView2 transparent overlay (`BusyClawdForAntigravity.exe`) and fast hook launcher (`hook.exe`) that prefers system Node.js 20+ and falls back to Antigravity's bundled Electron Node runtime (`ELECTRON_RUN_AS_NODE=1`), so neither Visual Studio nor a separate Node.js install is required. If WebView2 is unavailable, the plugin worker automatically falls back to the localhost browser view (in the standalone CLI, set `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` explicitly).
 
 ```sh
 git clone https://github.com/KaguraSayuki/busy-clawd-for-antigravity
@@ -32,16 +32,16 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
 ## How It Works
 
 1. **Lifecycle Hooks (`plugins/busy-clawd-for-antigravity/hooks.json`):**
-   - `SessionStart` and `PreInvocation` use a zero-quote cross-platform command (`set a=' & scripts\hook.exe <mode> & exit /b & '; exec /bin/sh ./scripts/start.sh <mode>`).
+   - `SessionStart` and `PreInvocation` use a single cross-platform polyglot command (`set a=' & scripts\hook.exe <mode> & exit /b & '; exec /bin/sh ./scripts/start.sh <mode>`), invoked with the plugin root as working directory under `cmd /c` (Windows) or `/bin/sh -c` (macOS/Linux).
    - On macOS/Linux (`sh -c`), `set` consumes the single-quoted Windows branch as a no-op and `exec`s `/bin/sh ./scripts/start.sh` (fast shell path checking `paused` and `crew.pid`, Node lookup across Homebrew/system/`PATH`/Volta/fnm/mise/asdf/NVM).
-   - On Windows (`cmd /c`), `scripts\hook.exe` runs directly (fast native launcher checking `paused` and `crew.pid`, spawning the detached Node worker with `CREATE_BREAKAWAY_FROM_JOB` and `bInheritHandles=false`, using `BUSY_CLAWD_NODE`, Antigravity's `ELECTRON_RUN_AS_NODE=1`, or system `node.exe`) and `exit /b` terminates before the Unix branch.
+   - On Windows (`cmd /c`), `scripts\hook.exe` runs directly (fast native launcher checking `paused` and `crew.pid`, spawning the detached Node worker with `CREATE_BREAKAWAY_FROM_JOB` and `bInheritHandles=false`, resolving `BUSY_CLAWD_NODE`, system Node.js 20+ across `Program Files`/`PATH`/Volta/fnm/mise/NVM, and falling back to Antigravity's `ELECTRON_RUN_AS_NODE=1`) and `exit /b` terminates before the Unix branch.
    - Hooks never read stdin (which contains the user's prompt) and always emit `{}` on stdout to satisfy Antigravity's strict protojson parser.
 
 2. **Transcript Watcher (`src/events.ts`, `src/plugin.ts`):**
    - Polls local Antigravity transcripts every ~350 ms (directory scan every ~1.75 s) across `~/.gemini/antigravity/brain`, `~/.gemini/antigravity-ide/brain`, and `~/.gemini/antigravity-cli/brain` (or only `$ANTIGRAVITY_HOME/brain` when `ANTIGRAVITY_HOME` is set).
    - Tracks at most 48 recent `<uuid>/.system_generated/logs/transcript.jsonl` files, reading bounded 512 KiB tails without following symlinks. On cold startup, scans up to 12 hours back and checks only the last 64 KiB for `"schedule"` to recover active timed sleeps.
-   - Streams anonymous `Doing` JSON frames to the native macOS host over a private single-use Unix domain socket at `/private/tmp/busy-clawd-for-antigravity.XXXXXX/crew` (no TCP listener).
-   - On graphical Linux or when `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` is set, serves a localhost browser view (`127.0.0.1` random port + random UUID path prefix).
+   - Streams anonymous `Doing` JSON frames to the native host over a private single-use Unix domain socket at `/private/tmp/busy-clawd-for-antigravity.XXXXXX/crew` on macOS or over anonymous stdin/stdout pipes on Windows (no TCP listener in overlay mode).
+   - On graphical Linux, when `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` is set, or when the Windows plugin worker cannot initialize WebView2 before readiness, serves a localhost browser view (`127.0.0.1` random port + random UUID path prefix).
    - Exits automatically after 30 minutes with no active/unread desks and no active sleep timer.
 
 3. **Native Hosts:**
@@ -84,15 +84,17 @@ agy plugin install ./plugins/busy-clawd-for-antigravity
   - `crew.json` — anonymous status counters (`pid`, `display`, `act`, `agents`, `drawn`, `mains`, `halos`, `sleeping`, `unread`, `placement`)
   - `parallel-since` — empty marker file whose `mtime` records when parallel unread tracking first started so restarts restore unread desks from the last 12 h without importing older history
   - `paused` — empty marker created on Quit; cleared on the next `SessionStart`
-- Appearance, character (`clawd` / `cloud` / `peach`), scale, and layout preferences are stored locally in macOS `UserDefaults` (`io.github.kagurasayuki.busy-clawd-for-antigravity`).
+  - `win-prefs.json` (Windows only) — local appearance, scale, and layout preferences
+  - `webview2/` (Windows only) — persistent WebView2 user-data directory for the native overlay (smoke/test runs instead use an isolated temporary profile removed on exit)
+- On macOS, appearance, character (`clawd` / `cloud` / `peach`), scale, and layout preferences are stored locally in `UserDefaults` (`io.github.kagurasayuki.busy-clawd-for-antigravity`).
 - Unread desks are capped at the 6 most recently finished conversations. Note: Antigravity updates `last_user_view_time` when switching to a conversation, not continuously while staying on the same open chat, so a dot on the currently open conversation clears after switching away and back (or on the next prompt).
 
 ## Environment Variables
 
 - `ANTIGRAVITY_HOME` — Override the default `~/.gemini/antigravity` root (scans only `$ANTIGRAVITY_HOME/brain`).
-- `PLUGIN_DATA` — Override runtime state directory (`crew.pid`, `crew.json`, `paused`).
-- `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` — Force the localhost browser view instead of the macOS overlay.
-- `BUSY_CLAWD_FOR_ANTIGRAVITY_TEST=1` — Launch the macOS helper in isolated test mode (never renders onscreen or writes `UserDefaults`).
+- `PLUGIN_DATA` — Override runtime state directory (`crew.pid`, `crew.json`, `paused`, and on Windows `win-prefs.json` / `webview2/`).
+- `BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY=browser` — Force the localhost browser view instead of the macOS or Windows overlay (also used to run the browser view from the standalone Windows CLI if WebView2 is unavailable).
+- `BUSY_CLAWD_FOR_ANTIGRAVITY_TEST=1` — Launch the macOS or Windows helper in isolated test mode (never renders onscreen or writes `UserDefaults` / `win-prefs.json`; on Windows uses a unique temporary WebView2 profile cleaned up on exit and fails fast instead of falling back to a browser).
 
 ## Standalone CLI Modes
 

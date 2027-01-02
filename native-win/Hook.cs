@@ -84,19 +84,201 @@ namespace BusyClawdHook
             }
         }
 
+        // Reserve time for starting the worker and writing the 5-second hook response.
+        private const int MaxProbeMs = 1500;
+        private const int ProbeBudgetMs = 5000 - MaxProbeMs;
+
+        // Calling ReadToEnd on an untrusted shim can allocate without limit.
+        // Drain the stream, but retain only a short version line.
+        private static async System.Threading.Tasks.Task<string> ReadVersion(StreamReader reader)
+        {
+            var buffer = new char[128];
+            var line = new StringBuilder();
+            int count;
+            while ((count = await reader.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) > 0)
+            {
+                if (line.Length + count <= buffer.Length) line.Append(buffer, 0, count);
+                else return null;
+            }
+            return line.ToString().Trim();
+        }
+
+        private static bool IsNode20OrNewer(string path, Stopwatch elapsed)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            try
+            {
+                FileVersionInfo info = FileVersionInfo.GetVersionInfo(path);
+                if (!string.IsNullOrEmpty(info.ProductName)
+                    && info.ProductName.IndexOf("Node.js", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    return info.FileMajorPart >= 20;
+                }
+            }
+            catch { }
+
+            long deadline = Math.Min(elapsed.ElapsedMilliseconds + MaxProbeMs, ProbeBudgetMs);
+            if (elapsed.ElapsedMilliseconds >= deadline) return false;
+            try
+            {
+                var psi = new ProcessStartInfo(path, "-v");
+                psi.CreateNoWindow = true;
+                psi.UseShellExecute = false;
+                psi.RedirectStandardInput = true;
+                psi.RedirectStandardOutput = true;
+                psi.RedirectStandardError = true;
+                psi.EnvironmentVariables.Remove("NODE_OPTIONS");
+                psi.EnvironmentVariables.Remove("NODE_PATH");
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return false;
+                    try
+                    {
+                        p.StandardInput.Close();
+                        var output = ReadVersion(p.StandardOutput);
+                        var errors = p.StandardError.BaseStream.CopyToAsync(Stream.Null);
+                        if (!p.WaitForExit((int)Math.Max(0L, deadline - elapsed.ElapsedMilliseconds))
+                            || p.ExitCode != 0
+                            || !output.Wait((int)Math.Max(0L, deadline - elapsed.ElapsedMilliseconds))
+                            || !errors.Wait((int)Math.Max(0L, deadline - elapsed.ElapsedMilliseconds)))
+                            return false;
+                        string version = output.Result;
+                        if (string.IsNullOrEmpty(version)) return false;
+                        if (version[0] == 'v' || version[0] == 'V') version = version.Substring(1);
+                        Version parsed;
+                        return Version.TryParse(version, out parsed) && parsed.Major >= 20;
+                    }
+                    finally
+                    {
+                        try { if (!p.HasExited) p.Kill(); } catch { }
+                    }
+                }
+            }
+            catch { return false; }
+        }
+
+        private static string FindNvmNode20Plus(string nvmDir, Func<string, bool> usable)
+        {
+            if (string.IsNullOrEmpty(nvmDir) || !Directory.Exists(nvmDir)) return null;
+            try
+            {
+                var candidates = new System.Collections.Generic.List<Tuple<Version, string>>();
+                foreach (string dir in Directory.GetDirectories(nvmDir, "v*"))
+                {
+                    string name = Path.GetFileName(dir).Substring(1);
+                    Version version;
+                    if (!Version.TryParse(name.Contains(".") ? name : name + ".0", out version)
+                        || version.Major < 20) continue;
+                    candidates.Add(Tuple.Create(version, dir));
+                }
+                candidates.Sort((a, b) => b.Item1.CompareTo(a.Item1));
+                foreach (var item in candidates)
+                {
+                    string candidate = Path.Combine(item.Item2, "node.exe");
+                    if (usable(candidate)) return candidate;
+                    candidate = Path.Combine(item.Item2, "bin", "node.exe");
+                    if (usable(candidate)) return candidate;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static System.Collections.Generic.IEnumerable<string> SearchEntries(string value)
+        {
+            bool quoted = false;
+            var item = new StringBuilder();
+            foreach (char c in value)
+            {
+                if (c == '"') quoted = !quoted;
+                else if (c == ';' && !quoted)
+                {
+                    if (item.Length > 0) yield return item.ToString().Trim();
+                    item.Clear();
+                }
+                else item.Append(c);
+            }
+            if (item.Length > 0 && !quoted) yield return item.ToString().Trim();
+        }
+
+
         private static string FindNodeRuntime(out bool needsElectronAsNode)
         {
             needsElectronAsNode = false;
-            // Prefer Antigravity's bundled Electron Node (v24+, zero external install required)
-            // unless user explicitly overrides BUSY_CLAWD_NODE.
+            var elapsed = Stopwatch.StartNew();
+            var tried = new System.Collections.Generic.HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Func<string, bool> usable = path => tried.Add(path) && IsNode20OrNewer(path, elapsed);
+
             string overrideNode = Environment.GetEnvironmentVariable("BUSY_CLAWD_NODE");
             if (!string.IsNullOrEmpty(overrideNode) && File.Exists(overrideNode))
             {
+                needsElectronAsNode = string.Equals(Path.GetFileName(overrideNode), "Antigravity.exe", StringComparison.OrdinalIgnoreCase);
                 return overrideNode;
             }
 
+            // Test seam matching start.sh: when BUSY_CLAWD_SYSTEM_NODES is set, check only those paths first.
+            string systemNodes = Environment.GetEnvironmentVariable("BUSY_CLAWD_SYSTEM_NODES");
+            if (systemNodes != null)
+            {
+                foreach (string path in SearchEntries(systemNodes))
+                {
+                    if (usable(path)) return path;
+                }
+            }
+            else
+            {
+                string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+                string pfNode = Path.Combine(pf, "nodejs", "node.exe");
+                if (usable(pfNode)) return pfNode;
+            }
+
+            foreach (string d in SearchEntries(Environment.GetEnvironmentVariable("PATH") ?? ""))
+            {
+                if (d.Length == 0) continue;
+                try
+                {
+                    string candidate = Path.Combine(d, "node.exe");
+                    if (usable(candidate)) return candidate;
+                }
+                catch { }
+            }
+
             string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            string nvmSymlink = Environment.GetEnvironmentVariable("NVM_SYMLINK");
+            string[] mgrCandidates = new string[]
+            {
+                string.IsNullOrEmpty(nvmSymlink) ? "" : Path.Combine(nvmSymlink, "node.exe"),
+                Path.Combine(localApp, "Volta", "bin", "node.exe"),
+                Path.Combine(userProfile, ".volta", "bin", "node.exe"),
+                Path.Combine(appData, "fnm", "aliases", "default", "node.exe"),
+                Path.Combine(localApp, "fnm", "aliases", "default", "node.exe"),
+                Path.Combine(userProfile, ".fnm", "aliases", "default", "node.exe"),
+                Path.Combine(localApp, "mise", "shims", "node.exe"),
+                Path.Combine(userProfile, ".local", "share", "mise", "shims", "node.exe")
+            };
+            for (int i = 0; i < mgrCandidates.Length; i++)
+            {
+                if (usable(mgrCandidates[i])) return mgrCandidates[i];
+            }
+
+            string nvmHome = Environment.GetEnvironmentVariable("NVM_HOME");
+            string[] nvmDirs = new string[]
+            {
+                nvmHome ?? "",
+                Path.Combine(appData, "nvm"),
+                Path.Combine(localApp, "nvm"),
+                Path.Combine(userProfile, ".nvm", "versions", "node")
+            };
+            for (int i = 0; i < nvmDirs.Length; i++)
+            {
+                string found = FindNvmNode20Plus(nvmDirs[i], usable);
+                if (found != null) return found;
+            }
+
+            // Fallback to Antigravity's bundled Electron Node runtime (ELECTRON_RUN_AS_NODE=1)
+            // when no standalone Node 20+ is installed.
             string[] agyCandidates = new string[]
             {
                 Path.Combine(localApp, "Programs", "Antigravity", "Antigravity.exe"),
@@ -111,23 +293,6 @@ namespace BusyClawdHook
                 }
             }
 
-            string pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            string pfNode = Path.Combine(pf, "nodejs", "node.exe");
-            if (File.Exists(pfNode)) return pfNode;
-
-            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
-            string[] dirs = pathEnv.Split(';');
-            for (int i = 0; i < dirs.Length; i++)
-            {
-                string d = dirs[i].Trim();
-                if (d.Length == 0) continue;
-                try
-                {
-                    string candidate = Path.Combine(d, "node.exe");
-                    if (File.Exists(candidate)) return candidate;
-                }
-                catch { }
-            }
             return null;
         }
 

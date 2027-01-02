@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
-using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -155,7 +154,6 @@ namespace BusyClawdForAntigravity
         private readonly bool demoMode;
         private readonly bool smokeMode;
         private readonly bool isolatedMode;
-        private readonly string screenshotPath;
         private readonly string runtimeDir;
         private readonly string dataDir;
         private readonly string prefsPath;
@@ -197,7 +195,7 @@ namespace BusyClawdForAntigravity
         private int probeEpoch = 0;
         private readonly Stopwatch hostClock = Stopwatch.StartNew();
         private long lastMeasureTicks = 0;
-        private long searchStartedTicks = 0;
+        private const long MeasurementFreshnessMs = 700;
         private int refreshTicks = 0;
         private int demoStep = 0;
 
@@ -208,18 +206,17 @@ namespace BusyClawdForAntigravity
         private int overlayPhysH = 0;
         private bool overlayVisible = false;
 
-        public OverlayForm(bool plugin, bool demo, bool smoke, bool testMode, string screenshot, string runtime, string data)
+        public OverlayForm(bool plugin, bool demo, bool smoke, bool testMode, string runtime, string data)
         {
             pluginMode = plugin;
             demoMode = demo;
             smokeMode = smoke;
             isolatedMode = smoke || testMode;
-            screenshotPath = screenshot;
             runtimeDir = runtime;
             dataDir = data;
             prefsPath = Path.Combine(dataDir, "win-prefs.json");
 
-            LoadPrefs();
+            if (!isolatedMode) LoadPrefs();
 
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -330,18 +327,52 @@ namespace BusyClawdForAntigravity
         private void SavePrefs()
         {
             if (isolatedMode) return;
+            string tmp = prefsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 Directory.CreateDirectory(dataDir);
-                string tmp = prefsPath + ".tmp";
                 File.WriteAllText(tmp, json.Serialize(hostPrefs), Encoding.UTF8);
-                if (File.Exists(prefsPath)) File.Delete(prefsPath);
-                File.Move(tmp, prefsPath);
+                if (File.Exists(prefsPath)) File.Replace(tmp, prefsPath, null);
+                else File.Move(tmp, prefsPath);
             }
-            catch { }
+            catch (Exception e) { Debug.WriteLine(e.Message); }
+            finally { try { File.Delete(tmp); } catch (Exception e) { Debug.WriteLine(e.Message); } }
+        }
+
+        private bool closing;
+        private const string DocumentUrl = "https://busy-clawd.local/index.html?native=1";
+
+        private static bool TrustedDocument(string value)
+        {
+            Uri uri;
+            return Uri.TryCreate(value, UriKind.Absolute, out uri)
+                && string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(uri.Host, "busy-clawd.local", StringComparison.OrdinalIgnoreCase)
+                && uri.IsDefaultPort && uri.UserInfo.Length == 0
+                && uri.PathAndQuery == "/index.html?native=1"
+                && uri.Fragment.Length == 0;
+        }
+
+        private void FailHost(string reason)
+        {
+            if (closing) return;
+            closing = true;
+            loaded = false;
+            Environment.ExitCode = 1;
+            Console.Error.WriteLine("Busy Clawd for Antigravity: " + reason);
+            // Load can fail synchronously while WinForms is still calling SetVisibleCore.
+            // Wait for that stack and any WebView2 event callback to unwind.
+            if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(Close));
+            else Application.ExitThread();
         }
 
         private async void OnFormLoad(object sender, EventArgs e)
+        {
+            try { await InitializeHostAsync(); }
+            catch (Exception ex) { FailHost("WebView2 setup failed: " + ex.Message); }
+        }
+
+        private async Task InitializeHostAsync()
         {
             ApplyDwmWindowChrome(false);
             if (!isolatedMode) SetupTray();
@@ -349,19 +380,21 @@ namespace BusyClawdForAntigravity
             try
             {
                 string userData = isolatedMode
-                    ? Path.Combine(Path.GetTempPath(), "BusyClawdTestWV2-" + Process.GetCurrentProcess().Id)
+                    ? Program.TestProfile
                     : Path.Combine(dataDir, "webview2");
                 Directory.CreateDirectory(userData);
                 var env = await CoreWebView2Environment.CreateAsync(null, userData);
                 await webView.EnsureCoreWebView2Async(env);
+                if (isolatedMode)
+                    Program.TestBrowser = Process.GetProcessById((int)webView.CoreWebView2.BrowserProcessId);
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine("Busy Clawd for Antigravity: WebView2 init failed: " + ex.Message);
-                Application.Exit();
+                FailHost("WebView2 init failed: " + ex.Message);
                 return;
             }
 
+            if (closing || IsDisposed) return;
             CoreWebView2 core = webView.CoreWebView2;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
@@ -372,7 +405,20 @@ namespace BusyClawdForAntigravity
             core.SetVirtualHostNameToFolderMapping(
                 "busy-clawd.local",
                 runtimeDir,
-                CoreWebView2HostResourceAccessKind.Allow);
+                CoreWebView2HostResourceAccessKind.Deny);
+
+            core.NavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs navArgs)
+            {
+                if (!TrustedDocument(navArgs.Uri)) navArgs.Cancel = true;
+            };
+            core.FrameNavigationStarting += delegate(object s, CoreWebView2NavigationStartingEventArgs navArgs)
+            {
+                navArgs.Cancel = true;
+            };
+            core.NewWindowRequested += delegate(object s, CoreWebView2NewWindowRequestedEventArgs nwArgs)
+            {
+                nwArgs.Handled = true;
+            };
 
             StringBuilder initJs = new StringBuilder();
             initJs.AppendLine("window.webkit = { messageHandlers: { busy: { postMessage: function(o) { window.chrome.webview.postMessage(o); } } } };");
@@ -394,7 +440,7 @@ namespace BusyClawdForAntigravity
             core.NavigationCompleted += OnNavigationCompleted;
             core.ProcessFailed += OnWebProcessFailed;
             webView.DefaultBackgroundColor = Color.Transparent;
-            core.Navigate("https://busy-clawd.local/index.html?native=1");
+            core.Navigate(DocumentUrl);
 
             if (pluginMode)
             {
@@ -416,10 +462,11 @@ namespace BusyClawdForAntigravity
 
         private async void OnNavigationCompleted(object sender, CoreWebView2NavigationCompletedEventArgs e)
         {
+            if (closing) return;
             if (!e.IsSuccess)
             {
-                Console.Error.WriteLine("Busy Clawd for Antigravity: navigation failed: " + e.WebErrorStatus);
-                Application.Exit();
+                if (loaded && e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled) return;
+                FailHost("navigation failed: " + e.WebErrorStatus);
                 return;
             }
             try
@@ -428,18 +475,17 @@ namespace BusyClawdForAntigravity
                     "typeof window.updateDoing === 'function' && typeof window.showSettings === 'function' && typeof window.resizeCrew === 'function' && document.body.classList.contains('floating')");
                 if (check != "true")
                 {
-                    Console.Error.WriteLine("Busy Clawd for Antigravity: native UI check failed: " + check);
-                    Application.Exit();
+                    FailHost("native UI check failed: " + check);
                     return;
                 }
             }
             catch (Exception ex)
             {
-                Console.Error.WriteLine("Busy Clawd for Antigravity: eval error: " + ex.Message);
-                Application.Exit();
+                FailHost("eval error: " + ex.Message);
                 return;
             }
 
+            if (closing || IsDisposed) return;
             loaded = true;
             ReportCrew(true);
 
@@ -454,12 +500,6 @@ namespace BusyClawdForAntigravity
                 return;
             }
 
-            if (!string.IsNullOrEmpty(screenshotPath))
-            {
-                await RunScreenshotTest();
-                return;
-            }
-
             // Hide initial offscreen bootstrap surface until UpdateAnchor places it onscreen.
             overlayVisible = true;
             HideOverlay(false);
@@ -468,18 +508,22 @@ namespace BusyClawdForAntigravity
 
         private void OnWebProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
         {
+            if (closing) return;
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+            {
+                // This controller is already closed. Let the worker release its PID lock.
+                FailHost("WebView2 browser failed: " + e.ProcessFailedKind);
+                return;
+            }
+            if (e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessExited
+                && e.ProcessFailedKind != CoreWebView2ProcessFailedKind.RenderProcessUnresponsive) return;
             loaded = false;
             vpWidth = vpHeight = vpGap = vpZoom = 0;
-            hits = new List<RectD>();
-            if (settingsOpen) SetSettings(false);
-            try
-            {
-                if (webView != null && webView.CoreWebView2 != null)
-                {
-                    webView.CoreWebView2.Reload();
-                }
-            }
-            catch { }
+            hits.Clear();
+            SetClickThrough(true);
+            HideOverlay(true);
+            try { webView.CoreWebView2.Reload(); }
+            catch (Exception ex) { FailHost("WebView2 reload failed: " + ex.Message); }
         }
 
         private async Task RunSmokeTest()
@@ -537,49 +581,25 @@ namespace BusyClawdForAntigravity
             Application.Exit();
         }
 
-        private async Task RunScreenshotTest()
+        private static bool TryGetDouble(object value, out double result)
         {
+            result = 0;
+            if (!(value is int || value is long || value is decimal || value is double)) return false;
             try
             {
-                Screen scr = Screen.PrimaryScreen;
-                uint dpi = NativeWin32.GetDpiForWindow(Handle);
-                double sc = dpi > 0 ? dpi / 96.0 : 1.0;
-                int wDip = 640, hDip = 128;
-                int physW = (int)Math.Round(wDip * sc);
-                int physH = (int)Math.Round(hDip * sc);
-                int physX = (scr.Bounds.Width - physW) / 2;
-                int physY = (scr.Bounds.Height - physH) / 2;
-
-                SetExStyleFlags(true, true);
-                ApplyDwmWindowChrome(false);
-                NativeWin32.SetWindowPos(Handle, NativeWin32.HWND_TOPMOST, physX, physY, physW, physH,
-                    NativeWin32.SWP_NOACTIVATE | NativeWin32.SWP_SHOWWINDOW);
-                Show();
-                await webView.CoreWebView2.ExecuteScriptAsync(
-                    string.Format("window.resizeCrew({{width:{0},height:{1},gap:180,zoom:2}})", wDip, hDip));
-                await webView.CoreWebView2.ExecuteScriptAsync(
-                    "window.updateDoing({act:'command',task:'command',computer:0,helpers:[1,2],born:2,desks:[{act:'command',task:'command',computer:0,helpers:[1,2],born:2,seat:1},{act:'idle',task:null,computer:0,helpers:[],born:0,seat:2,unread:true}]}, false)");
-                await Task.Delay(900);
-
-                int pad = 24;
-                int capX = Math.Max(0, physX - pad);
-                int capY = Math.Max(0, physY - pad);
-                int capW = Math.Min(scr.Bounds.Width - capX, physW + pad * 2);
-                int capH = Math.Min(scr.Bounds.Height - capY, physH + pad * 2);
-                using (Bitmap bmp = new Bitmap(capW, capH, PixelFormat.Format32bppArgb))
-                using (Graphics g = Graphics.FromImage(bmp))
-                {
-                    g.CopyFromScreen(capX, capY, 0, 0, new Size(capW, capH), CopyPixelOperation.SourceCopy);
-                    bmp.Save(screenshotPath, ImageFormat.Png);
-                }
-                Console.WriteLine("SCREENSHOT_OK " + screenshotPath);
+                result = Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+                return !double.IsNaN(result) && !double.IsInfinity(result);
             }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine("SCREENSHOT_FAIL " + ex.Message);
-                Environment.ExitCode = 1;
-            }
-            Application.Exit();
+            catch { return false; }
+        }
+
+        private static bool TryGetInt(object value, out int result)
+        {
+            result = 0;
+            // The bridge emits integer JSON number tokens for these nonnegative counts.
+            if (!(value is int) || (int)value < 0) return false;
+            result = (int)value;
+            return true;
         }
 
         private void OnWebMessage(object sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -587,17 +607,18 @@ namespace BusyClawdForAntigravity
             Dictionary<string, object> msg;
             try
             {
+                if (closing || !TrustedDocument(e.Source)) return;
                 msg = json.Deserialize<Dictionary<string, object>>(e.WebMessageAsJson);
             }
             catch { return; }
             if (msg == null) return;
 
-            if (msg.ContainsKey("__contextMenu"))
+            if (msg.ContainsKey("__contextMenu") && true.Equals(msg["__contextMenu"]))
             {
                 ShowContextMenuAtCursor();
                 return;
             }
-            if (msg.ContainsKey("__escapeSettings"))
+            if (msg.ContainsKey("__escapeSettings") && true.Equals(msg["__escapeSettings"]))
             {
                 if (settingsOpen) ToggleSettings();
                 return;
@@ -606,40 +627,39 @@ namespace BusyClawdForAntigravity
             if (msg.ContainsKey("hits"))
             {
                 var nextHits = new List<RectD>();
-                var rawHits = msg["hits"] as System.Collections.IEnumerable;
+                var rawHits = msg["hits"] as System.Collections.IList;
                 if (rawHits != null)
                 {
                     foreach (object item in rawHits)
                     {
                         var arr = item as System.Collections.IList;
-                        if (arr != null && arr.Count == 4)
+                        double x, y, w, h;
+                        if (arr != null && arr.Count == 4
+                            && TryGetDouble(arr[0], out x) && TryGetDouble(arr[1], out y)
+                            && TryGetDouble(arr[2], out w) && TryGetDouble(arr[3], out h)
+                            && w > 0 && h > 0)
                         {
-                            double x = Convert.ToDouble(arr[0]);
-                            double y = Convert.ToDouble(arr[1]);
-                            double w = Convert.ToDouble(arr[2]);
-                            double h = Convert.ToDouble(arr[3]);
-                            if (!double.IsNaN(x) && !double.IsNaN(y) && w > 0 && h > 0)
-                            {
-                                nextHits.Add(new RectD(x, y, w, h));
-                            }
+                            nextHits.Add(new RectD(x, y, w, h));
                         }
                     }
                 }
+                if (rawHits == null) return;
                 hits = nextHits;
                 UpdatePointer();
             }
 
             if (msg.ContainsKey("helpers") && msg.ContainsKey("mains") && msg.ContainsKey("halos"))
             {
-                int h = Convert.ToInt32(msg["helpers"]);
-                int m = Convert.ToInt32(msg["mains"]);
-                int r = Convert.ToInt32(msg["halos"]);
-                if (h != helpers || m != mains || r != halos)
+                int h, m, r;
+                if (TryGetInt(msg["helpers"], out h) && TryGetInt(msg["mains"], out m) && TryGetInt(msg["halos"], out r))
                 {
-                    helpers = h;
-                    mains = m;
-                    halos = r;
-                    ReportCrew(false);
+                    if (h != helpers || m != mains || r != halos)
+                    {
+                        helpers = h;
+                        mains = m;
+                        halos = r;
+                        ReportCrew(false);
+                    }
                 }
             }
 
@@ -797,91 +817,101 @@ namespace BusyClawdForAntigravity
         private TargetWindow FindTargetWindow()
         {
             IntPtr fg = NativeWin32.GetForegroundWindow();
-            if (fg == IntPtr.Zero) return null;
-
-            // Keep target while settings panel or our context menu is focused.
-            if (fg == Handle && settingsOpen && lastKnownWin != null && NativeWin32.IsWindow(lastKnownWin.Hwnd) && !NativeWin32.IsIconic(lastKnownWin.Hwnd))
+            uint pid;
+            if (fg != IntPtr.Zero && NativeWin32.GetWindowThreadProcessId(fg, out pid) != 0)
             {
-                return MeasureWindow(lastKnownWin.Hwnd, lastKnownWin.Pid);
+                TargetWindow target = MeasureWindow(fg, (int)pid);
+                if (target != null) return lastKnownWin = target;
             }
-
-            uint fgPid = 0;
-            NativeWin32.GetWindowThreadProcessId(fg, out fgPid);
-            if (fgPid != 0 && IsTargetProcess((int)fgPid))
+            if (!hostPrefs.alwaysVisible && !(fg == Handle && settingsOpen)) return null;
+            if (lastKnownWin != null)
             {
-                TargetWindow t = MeasureWindow(fg, (int)fgPid);
-                if (t != null)
-                {
-                    lastKnownWin = t;
-                    return t;
-                }
+                lastKnownWin = MeasureWindow(lastKnownWin.Hwnd, lastKnownWin.Pid);
+                if (lastKnownWin != null) return lastKnownWin;
             }
-
-            if (hostPrefs.alwaysVisible)
+            if (!hostPrefs.alwaysVisible) return null;
+            foreach (string name in TargetNames)
             {
-                if (lastKnownWin != null && NativeWin32.IsWindow(lastKnownWin.Hwnd) && NativeWin32.IsWindowVisible(lastKnownWin.Hwnd) && !NativeWin32.IsIconic(lastKnownWin.Hwnd))
+                Process[] candidates;
+                try { candidates = Process.GetProcessesByName(name); }
+                catch { continue; }
+                try
                 {
-                    return MeasureWindow(lastKnownWin.Hwnd, lastKnownWin.Pid);
-                }
-                foreach (string name in TargetNames)
-                {
-                    try
+                    foreach (Process p in candidates)
                     {
-                        foreach (Process p in Process.GetProcessesByName(name))
+                        try
                         {
-                            if (p.MainWindowHandle != IntPtr.Zero && NativeWin32.IsWindowVisible(p.MainWindowHandle) && !NativeWin32.IsIconic(p.MainWindowHandle))
-                            {
-                                TargetWindow t = MeasureWindow(p.MainWindowHandle, p.Id);
-                                if (t != null)
-                                {
-                                    lastKnownWin = t;
-                                    return t;
-                                }
-                            }
+                            TargetWindow target = MeasureWindow(p.MainWindowHandle, p.Id);
+                            if (target != null) return lastKnownWin = target;
                         }
+                        catch (InvalidOperationException) { }
+                        catch (System.ComponentModel.Win32Exception) { }
                     }
-                    catch { }
+                }
+                finally
+                {
+                    foreach (Process p in candidates) p.Dispose();
                 }
             }
-
             return null;
         }
 
-        private readonly Dictionary<int, bool> pidCache = new Dictionary<int, bool>();
-        private bool IsTargetProcess(int pid)
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        private const int DWMWA_CLOAKED = 14;
+        private const int ERROR_INSUFFICIENT_BUFFER = 122;
+
+        [DllImport("kernel32.dll")]
+        private static extern Microsoft.Win32.SafeHandles.SafeProcessHandle OpenProcess(
+            uint access, bool inheritHandle, int processId);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool QueryFullProcessImageName(
+            Microsoft.Win32.SafeHandles.SafeProcessHandle process, uint flags, StringBuilder path, ref int size);
+
+        [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")]
+        private static extern int GetCloaked(IntPtr hwnd, int attribute, out uint value, int size);
+
+        private static bool IsTargetProcess(int pid)
         {
-            bool cached;
-            if (pidCache.TryGetValue(pid, out cached)) return cached;
-            bool match = false;
-            try
+            if (pid <= 0) return false;
+            // A PID can be recycled. Verify the current image without enumerating every process.
+            using (var process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid))
             {
-                using (Process p = Process.GetProcessById(pid))
+                if (process.IsInvalid) return false;
+                var path = new StringBuilder(260); // Win32 MAX_PATH, with an extended-length retry.
+                int size = path.Capacity;
+                if (!QueryFullProcessImageName(process, 0, path, ref size))
                 {
-                    string name = p.ProcessName;
-                    match = TargetNames.Contains(name) || name.StartsWith("Antigravity", StringComparison.OrdinalIgnoreCase);
+                    if (Marshal.GetLastWin32Error() != ERROR_INSUFFICIENT_BUFFER) return false;
+                    path = new StringBuilder(32768);
+                    size = path.Capacity;
+                    if (!QueryFullProcessImageName(process, 0, path, ref size)) return false;
                 }
+                string image = path.ToString();
+                int start = image.LastIndexOf('\\') + 1;
+                return image.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+                    && TargetNames.Contains(image.Substring(start, image.Length - start - 4));
             }
-            catch { }
-            if (pidCache.Count > 128) pidCache.Clear();
-            pidCache[pid] = match;
-            return match;
         }
 
         private static TargetWindow MeasureWindow(IntPtr hwnd, int pid)
         {
-            if (hwnd == IntPtr.Zero || !NativeWin32.IsWindowVisible(hwnd) || NativeWin32.IsIconic(hwnd)) return null;
+            uint owner, cloaked;
+            if (hwnd == IntPtr.Zero || NativeWin32.GetWindowThreadProcessId(hwnd, out owner) == 0
+                || owner != (uint)pid || !IsTargetProcess(pid)
+                || !NativeWin32.IsWindowVisible(hwnd) || NativeWin32.IsIconic(hwnd)
+                || (GetCloaked(hwnd, DWMWA_CLOAKED, out cloaked, sizeof(uint)) == 0 && cloaked != 0))
+                return null;
             NativeWin32.RECT r;
             int hr = NativeWin32.DwmGetWindowAttribute(hwnd, NativeWin32.DWMWA_EXTENDED_FRAME_BOUNDS, out r, Marshal.SizeOf(typeof(NativeWin32.RECT)));
-            if (hr != 0)
-            {
-                if (!NativeWin32.GetWindowRect(hwnd, out r)) return null;
-            }
+            if (hr != 0 && !NativeWin32.GetWindowRect(hwnd, out r)) return null;
             uint dpi = NativeWin32.GetDpiForWindow(hwnd);
-            double scale = dpi > 0 ? dpi / 96.0 : 1.0;
+            if (dpi == 0) return null;
+            double scale = dpi / 96.0;
             double w = (r.Right - r.Left) / scale;
             double h = (r.Bottom - r.Top) / scale;
-            if (w < 380 || h < 240 || r.Left < -10000) return null;
-
+            Rectangle bounds = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            if (w < 380 || h < 240 || !Screen.AllScreens.Any(s => s.Bounds.IntersectsWith(bounds))) return null;
             return new TargetWindow
             {
                 Hwnd = hwnd,
@@ -892,16 +922,18 @@ namespace BusyClawdForAntigravity
             };
         }
 
+
         private void HideOverlay(bool clearCache)
         {
+            probeEpoch++;
             if (overlayVisible)
             {
                 overlayVisible = false;
                 if (IsHandleCreated) NativeWin32.ShowWindow(Handle, NativeWin32.SW_HIDE);
             }
+            if (measured != null) measured.IsLive = false;
             if (clearCache)
             {
-                if (currentWin != null) probeEpoch++;
                 currentWin = null;
                 probe = null;
                 measured = null;
@@ -928,7 +960,7 @@ namespace BusyClawdForAntigravity
             TargetWindow target = FindTargetWindow();
             if (target == null)
             {
-                HideOverlay(false);
+                HideOverlay(true);
                 return;
             }
 
@@ -937,6 +969,7 @@ namespace BusyClawdForAntigravity
                 TargetWindow old = currentWin;
                 probeEpoch++;
                 currentWin = target;
+                probe = null;
                 if (old != null && old.Hwnd == target.Hwnd && old.Pid == target.Pid
                     && Math.Abs(old.DipFrame.Width - target.DipFrame.Width) < 0.5
                     && Math.Abs(old.DipFrame.Height - target.DipFrame.Height) < 0.5
@@ -948,13 +981,12 @@ namespace BusyClawdForAntigravity
                         measured.Box.OffsetBy(dx, dy),
                         measured.Card.HasValue ? (RectD?)measured.Card.Value.OffsetBy(dx, dy) : null,
                         measured.TrailingControl.HasValue ? (RectD?)measured.TrailingControl.Value.OffsetBy(dx, dy) : null,
-                        measured.CenterGap);
+                        measured.CenterGap,
+                        false);
                 }
                 else
                 {
                     measured = null;
-                    searchStartedTicks = hostClock.ElapsedMilliseconds;
-                    probe = null;
                 }
             }
 
@@ -963,6 +995,7 @@ namespace BusyClawdForAntigravity
             if (settingsOpen || !hostPrefs.precise || probing) return;
             if (probe == null) probe = new ComposerProbe(target.Pid);
 
+            long sampleStarted = hostClock.ElapsedMilliseconds;
             int gen = probeEpoch;
             ComposerProbe activeProbe = probe;
             RectD? prev = measured != null ? (RectD?)measured.Box : null;
@@ -983,17 +1016,44 @@ namespace BusyClawdForAntigravity
                     BeginInvoke(new Action(delegate()
                     {
                         probing = false;
-                        if (probeEpoch != gen || currentWin == null || !currentWin.Equals(target) || settingsOpen || !hostPrefs.precise)
-                            return;
-                        if (result != null)
+                        if (probeEpoch != gen || currentWin == null || !currentWin.Equals(target)
+                            || settingsOpen || menuOpen || !hostPrefs.precise)
                         {
-                            lastMeasureTicks = hostClock.ElapsedMilliseconds;
-                            if (!result.SameGeometry(measured) || placement != "measured")
+                            if (ReferenceEquals(probe, activeProbe)) probe = null;
+                            return;
+                        }
+                        TargetWindow liveTarget = FindTargetWindow();
+                        if (liveTarget == null || liveTarget.Hwnd != target.Hwnd || liveTarget.Pid != target.Pid)
+                        {
+                            HideOverlay(true);
+                            return;
+                        }
+                        if (!liveTarget.Equals(target))
+                        {
+                            // Discard results in an obsolete coordinate system. Re-anchor on the next tick.
+                            probe = null;
+                            HideOverlay(false);
+                            return;
+                        }
+                        if (result == null || !result.IsLive
+                            || hostClock.ElapsedMilliseconds - sampleStarted > MeasurementFreshnessMs)
+                        {
+                            // Hold the entire accepted placement, including any translated card and gap.
+                            if (measured != null && measured.IsLive)
                             {
-                                measured = result;
+                                measured.IsLive = false;
                                 LayoutOverlay();
                             }
+                            return;
                         }
+                        lastMeasureTicks = sampleStarted;
+                        if (measured == null || !result.SameGeometry(measured)
+                            || !measured.IsLive || placement != "measured")
+                        {
+                            measured = result;
+                            LayoutOverlay();
+                        }
+
                     }));
                 }
                 catch { probing = false; }
@@ -1041,7 +1101,8 @@ namespace BusyClawdForAntigravity
                 UpdateViewport(rect.Width, rect.Height, aligned.Gap, hostPrefs.scale);
                 if (measured != null)
                 {
-                    mode = (hostClock.ElapsedMilliseconds - lastMeasureTicks > 700) ? "holding" : "measured";
+                    bool fresh = measured.IsLive && (hostClock.ElapsedMilliseconds - lastMeasureTicks <= MeasurementFreshnessMs);
+                    mode = fresh ? "measured" : "holding";
                 }
                 else
                 {
@@ -1195,7 +1256,12 @@ namespace BusyClawdForAntigravity
         private void RebuildMenu()
         {
             if (contextMenu == null) return;
-            contextMenu.Items.Clear();
+            while (contextMenu.Items.Count != 0)
+            {
+                ToolStripItem item = contextMenu.Items[0];
+                contextMenu.Items.RemoveAt(0);
+                item.Dispose();
+            }
 
             var settingsItem = new ToolStripMenuItem(settingsOpen ? "关闭设置" : "设置…");
             settingsItem.Click += delegate { ToggleSettings(); };
@@ -1285,11 +1351,11 @@ namespace BusyClawdForAntigravity
             };
             contextMenu.Items.Add(alwaysItem);
 
-            var nudgeMenu = new ToolStripMenuItem(string.Format("位置微调（当前 {0:+#;-#;0}px）", (int)hostPrefs.yOffset));
-            var upItem = new ToolStripMenuItem("上移 8px");
-            upItem.Click += delegate { hostPrefs.yOffset -= 8; SavePrefs(); LayoutOverlay(); RebuildMenu(); };
-            var downItem = new ToolStripMenuItem("下移 8px");
-            downItem.Click += delegate { hostPrefs.yOffset += 8; SavePrefs(); LayoutOverlay(); RebuildMenu(); };
+            var nudgeMenu = new ToolStripMenuItem(string.Format("位置微调（当前 {0:+#;-#;0} DIP）", (int)hostPrefs.yOffset));
+            var upItem = new ToolStripMenuItem("上移 8 DIP");
+            upItem.Click += delegate { hostPrefs.yOffset = Math.Max(-120, hostPrefs.yOffset - 8); SavePrefs(); LayoutOverlay(); RebuildMenu(); };
+            var downItem = new ToolStripMenuItem("下移 8 DIP");
+            downItem.Click += delegate { hostPrefs.yOffset = Math.Min(120, hostPrefs.yOffset + 8); SavePrefs(); LayoutOverlay(); RebuildMenu(); };
             var resetItem = new ToolStripMenuItem("重置位置");
             resetItem.Click += delegate { hostPrefs.yOffset = 0; SavePrefs(); LayoutOverlay(); RebuildMenu(); };
             nudgeMenu.DropDownItems.Add(upItem);
@@ -1389,20 +1455,69 @@ namespace BusyClawdForAntigravity
 
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
-            if (refreshTimer != null) refreshTimer.Stop();
-            if (demoTimer != null) demoTimer.Stop();
+            closing = true;
+            ++probeEpoch;
+            if (refreshTimer != null) refreshTimer.Dispose();
+            if (demoTimer != null) demoTimer.Dispose();
             if (trayIcon != null)
             {
                 trayIcon.Visible = false;
+                Icon icon = trayIcon.Icon;
                 trayIcon.Dispose();
+                if (icon != null && !ReferenceEquals(icon, SystemIcons.Application)) icon.Dispose();
             }
+            if (contextMenu != null) contextMenu.Dispose();
         }
     }
 
     internal static class Program
     {
+        internal static Process TestBrowser;
+        internal static string TestProfile { get; private set; }
+
         [STAThread]
         public static void Main(string[] args)
+        {
+            try { Run(args); }
+            catch (Exception ex)
+            {
+                Environment.ExitCode = 1;
+                Console.Error.WriteLine("Busy Clawd for Antigravity: host failed: " + ex.Message);
+            }
+            finally
+            {
+                if (TestProfile != null)
+                {
+                    // WebView2 may keep profile files open briefly after its controller closes.
+                    using (var browser = TestBrowser)
+                    {
+                        if (browser != null && !browser.HasExited && !browser.WaitForExit(12000))
+                        {
+                            Console.Error.WriteLine("WebView2 did not release its temporary profile.");
+                            Environment.ExitCode = 1;
+                        }
+                    }
+                    var wait = Stopwatch.StartNew();
+                    while (Directory.Exists(TestProfile))
+                    {
+                        try { Directory.Delete(TestProfile, true); break; }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                        if (wait.ElapsedMilliseconds >= 3000)
+                        {
+                            Console.Error.WriteLine("WebView2 temporary profile cleanup failed.");
+                            Environment.ExitCode = 1;
+                            break;
+                        }
+                        Thread.Sleep(50);
+                    }
+                }
+            }
+        }
+
+        // Keep WebView2 references outside the entry point so missing SDK assemblies are caught.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static void Run(string[] args)
         {
             try
             {
@@ -1411,6 +1526,7 @@ namespace BusyClawdForAntigravity
             }
             catch { }
             try { NativeWin32.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -1418,7 +1534,6 @@ namespace BusyClawdForAntigravity
             bool demo = false;
             bool smoke = false;
             bool testMode = false;
-            string screenshot = null;
             string runtimeDir = Path.GetDirectoryName(typeof(Program).Assembly.Location);
             string dataDir = Environment.GetEnvironmentVariable("PLUGIN_DATA");
 
@@ -1430,7 +1545,6 @@ namespace BusyClawdForAntigravity
                 else if (args[i] == "--test") testMode = true;
                 else if (args[i] == "--runtime" && i + 1 < args.Length) runtimeDir = args[++i];
                 else if (args[i] == "--data" && i + 1 < args.Length) dataDir = args[++i];
-                else if (args[i] == "--screenshot" && i + 1 < args.Length) screenshot = args[++i];
             }
 
             if (string.IsNullOrEmpty(dataDir))
@@ -1446,10 +1560,14 @@ namespace BusyClawdForAntigravity
             if (!File.Exists(Path.Combine(runtimeDir, "index.html")))
             {
                 Console.Error.WriteLine("Busy Clawd for Antigravity: missing index.html in " + runtimeDir);
-                Environment.Exit(1);
+                Environment.ExitCode = 1;
+                return;
             }
 
-            Application.Run(new OverlayForm(plugin, demo, smoke, testMode, screenshot, runtimeDir, dataDir));
+            if (smoke || testMode)
+                TestProfile = Path.Combine(Path.GetTempPath(), "BusyClawdTestWV2-" + Guid.NewGuid().ToString("N"));
+            using (var form = new OverlayForm(plugin, demo, smoke, testMode, runtimeDir, dataDir))
+                Application.Run(form);
         }
     }
 }

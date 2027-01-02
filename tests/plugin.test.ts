@@ -93,6 +93,50 @@ test('hooks command outputs exact {} and skips display in remote shells on Windo
   }
 })
 
+test('Windows overlay returns non-zero exit code when WebView2 runtime is unavailable', { skip: process.platform !== 'win32' }, () => {
+  const missing = join(tmpdir(), 'bcfa-missing-webview2-' + process.pid)
+  const r = spawnSync(join(root, 'runtime/BusyClawdForAntigravity.exe'), ['--smoke-test'], {
+    cwd: join(root, 'runtime'),
+    env: {
+      ...process.env,
+      WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: missing,
+    },
+    encoding: 'utf8',
+    timeout: 15000,
+  })
+  assert.ifError(r.error)
+  assert.equal(r.signal, null)
+  assert.equal(r.status, 1, r.stderr)
+  assert.match(r.stderr, /WebView2 init failed/i)
+})
+
+test('Windows worker fails fast in test mode when WebView2 runtime is unavailable', { skip: process.platform !== 'win32' }, () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'bcfa-win-fallback-test-'))
+  const missing = join(dataDir, 'missing-webview2')
+  try {
+    const r = spawnSync(process.execPath, [join(root, 'runtime/live.mjs'), 'worker'], {
+      cwd: join(root, 'runtime'),
+      env: {
+        ...process.env,
+        PLUGIN_DATA: dataDir,
+        ANTIGRAVITY_HOME: dataDir,
+        BUSY_CLAWD_FOR_ANTIGRAVITY_TEST: '1',
+        BUSY_CLAWD_FOR_ANTIGRAVITY_DISPLAY: 'overlay',
+        WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: missing,
+      },
+      encoding: 'utf8',
+      timeout: 10000,
+    })
+    assert.ifError(r.error)
+    assert.equal(r.signal, null)
+    assert.equal(r.status, 1, r.stderr)
+    assert.equal(r.stderr, '')
+    assert.equal(existsSync(join(dataDir, 'crew.pid')), false)
+  } finally {
+    rmSync(dataDir, { recursive: true, force: true })
+  }
+})
+
 test('start.sh and hooks command output exact {} and skip display in remote shells', { skip: process.platform === 'win32' }, () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'bcfa-plugin-test-'))
   try {

@@ -142,20 +142,22 @@ namespace BusyClawdForAntigravity
         public RectD? Card;
         public RectD? TrailingControl;
         public double? CenterGap;
+        public bool IsLive;
 
         public RectD Edge { get { return Card.HasValue ? Card.Value : Box; } }
 
-        public Composer(RectD box, RectD? card = null, RectD? trailingControl = null, double? centerGap = null)
+        public Composer(RectD box, RectD? card = null, RectD? trailingControl = null, double? centerGap = null, bool isLive = true)
         {
             Box = box;
             Card = card;
             TrailingControl = trailingControl;
             CenterGap = centerGap;
+            IsLive = isLive;
         }
 
         public Composer Clone()
         {
-            return new Composer(Box, Card, TrailingControl, CenterGap);
+            return new Composer(Box, Card, TrailingControl, CenterGap, IsLive);
         }
 
         public bool SameGeometry(Composer other)
@@ -309,8 +311,9 @@ namespace BusyClawdForAntigravity
             return bestIndex;
         }
 
-        public static RectD VisibleBox(RectD r, IList<ControlInfo> evidence, RectD? previous)
+        public static RectD VisibleBox(RectD r, IList<ControlInfo> evidence, RectD? previous, out bool held)
         {
+            held = false;
             if (r.Height < 42 + StatusRow) return r;
             for (int i = 0; i < evidence.Count; i++)
             {
@@ -357,7 +360,11 @@ namespace BusyClawdForAntigravity
                 }
             }
             if (trim) return new RectD(r.MinX, r.MinY + StatusRow, r.Width, r.Height - StatusRow);
-            if (previous.HasValue && IsInnerBox(previous.Value, r, false)) return previous.Value;
+            if (previous.HasValue && IsInnerBox(previous.Value, r, false))
+            {
+                held = true;
+                return previous.Value;
+            }
             return r;
         }
 
@@ -592,7 +599,6 @@ namespace BusyClawdForAntigravity
         private readonly CenterGapTracker centerGap = new CenterGapTracker();
         private AutomationElement cachedContainer;
         private AutomationElement cachedEditor;
-        private RectD? lastRow;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private long deadlineMs;
 
@@ -792,28 +798,29 @@ namespace BusyClawdForAntigravity
             {
                 RectD raw = body.Value;
                 var ev = bodyPath.Select(h => h.Control).ToList();
-                RectD vis = Composer.VisibleBox(raw, ev, previous);
-                if (vis == raw && InBudget)
+                bool held;
+                RectD vis = Composer.VisibleBox(raw, ev, previous, out held);
+                if ((held || vis == raw) && InBudget)
                 {
                     AutomationElement topHit = HitPoint(raw.MidX, raw.MinY + 6, dpiScale);
                     if (topHit != null)
                     {
                         var topPath = Chain(topHit, dpiScale, 6);
                         ev.AddRange(topPath.Select(h => h.Control));
-                        vis = Composer.VisibleBox(raw, ev, previous);
+                        vis = Composer.VisibleBox(raw, ev, previous, out held);
                     }
                 }
+                if (held) return new Composer(vis, isLive: false);
                 body = vis;
             }
 
             RectD? live = body.HasValue ? body : fallback;
-            RectD? chosen = live.HasValue ? live : (lastRow.HasValue ? lastRow : previous);
+            RectD? chosen = live ?? previous;
             if (!chosen.HasValue || !Composer.ValidBox(chosen.Value, w)) return null;
-            if (live.HasValue) lastRow = chosen.Value;
 
-            Composer result = new Composer(chosen.Value);
+            Composer result = new Composer(chosen.Value, null, null, null, live.HasValue);
             RectD anchor = result.Box;
-            if (InBudget)
+            if (live.HasValue && InBudget)
             {
                 AutomationElement rightAbove = HitPoint(anchor.MaxX - 22, anchor.MinY - 18, dpiScale);
                 if (rightAbove != null)
@@ -822,7 +829,7 @@ namespace BusyClawdForAntigravity
                     result = result.WithOverlays(p.Select(h => h.Control).ToList(), w, question, false);
                 }
             }
-            if (!result.Card.HasValue && InBudget)
+            if (live.HasValue && !result.Card.HasValue && InBudget)
             {
                 AutomationElement centerHit = HitPoint(anchor.MidX, anchor.MinY - 32, dpiScale);
                 var centerControls = centerHit != null
